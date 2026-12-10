@@ -201,8 +201,11 @@ func (p *rcPass) function(fn llvm.Value) error {
 		if err != nil {
 			return err
 		}
+		if len(leaves) == 0 {
+			continue
+		}
 		// A pointer word that also receives other data is not counted.
-		raw, ok := p.rawData(alloca, 0, nil)
+		raw, ok := p.rawData(alloca)
 		if !ok {
 			continue
 		}
@@ -353,53 +356,78 @@ func defined(c llvm.Value) llvm.Value {
 	return llvm.ConstNamedStruct(t, fields)
 }
 
-// rawData returns the byte ranges of the stack variable that a value without
+// rawData returns the byte ranges of the memory at ptr that a value without
 // pointers is stored into. It reports false if it cannot tell.
-func (p *rcPass) rawData(ptr llvm.Value, offset uint64, raw [][2]uint64) ([][2]uint64, bool) {
+func (p *rcPass) rawData(ptr llvm.Value) ([][2]uint64, bool) {
+	var raw [][2]uint64
 	for _, use := range getUses(ptr) {
 		switch {
 		case !use.IsAStoreInst().IsNil():
 			if t := use.Operand(0).Type(); use.Operand(1) == ptr && !typeHasPointers(t) {
-				raw = append(raw, [2]uint64{offset, offset + p.targetData.TypeStoreSize(t)})
+				raw = append(raw, [2]uint64{0, p.targetData.TypeStoreSize(t)})
 			}
 		case !use.IsAGetElementPtrInst().IsNil():
-			fieldOffset, ok := p.gepOffset(use)
+			inner, ok := p.rawData(use)
 			if ok {
-				raw, ok = p.rawData(use, offset+fieldOffset, raw)
+				inner, ok = p.gepRanges(use, inner)
 			}
 			if !ok {
 				return nil, false
 			}
+			raw = append(raw, inner...)
 		}
 	}
 	return raw, true
 }
 
-// gepOffset returns the byte offset that a getelementptr instruction adds,
-// if all its indices are constant and not negative.
-func (p *rcPass) gepOffset(gep llvm.Value) (uint64, bool) {
+// gepRanges moves byte ranges from the result of a getelementptr to its base
+// pointer. A variable array index may select any element, so the ranges are
+// repeated in each. It reports false for an index it cannot bound.
+func (p *rcPass) gepRanges(gep llvm.Value, ranges [][2]uint64) ([][2]uint64, bool) {
 	t := gep.GEPSourceElementType()
-	var offset uint64
-	for i := 1; i < gep.OperandsCount(); i++ {
-		index := gep.Operand(i)
-		if index.IsAConstantInt().IsNil() || index.SExtValue() < 0 {
-			return 0, false
-		}
-		n := index.ZExtValue()
-		switch {
-		case i == 1:
-			offset += n * p.targetData.TypeAllocSize(t)
-		case t.TypeKind() == llvm.StructTypeKind:
-			offset += p.targetData.ElementOffset(t, int(n))
-			t = t.StructElementTypes()[n]
-		case t.TypeKind() == llvm.ArrayTypeKind:
-			t = t.ElementType()
-			offset += n * p.targetData.TypeAllocSize(t)
-		default:
-			return 0, false
+	shift := func(offset uint64) {
+		for i := range ranges {
+			ranges[i][0] += offset
+			ranges[i][1] += offset
 		}
 	}
-	return offset, true
+	for i := 1; i < gep.OperandsCount(); i++ {
+		index := gep.Operand(i)
+		constant := !index.IsAConstantInt().IsNil() && index.SExtValue() >= 0
+		switch {
+		case i == 1:
+			if !constant {
+				return nil, false
+			}
+			shift(index.ZExtValue() * p.targetData.TypeAllocSize(t))
+		case t.TypeKind() == llvm.StructTypeKind:
+			n := int(index.ZExtValue())
+			shift(p.targetData.ElementOffset(t, n))
+			t = t.StructElementTypes()[n]
+		case t.TypeKind() == llvm.ArrayTypeKind:
+			length := t.ArrayLength()
+			t = t.ElementType()
+			size := p.targetData.TypeAllocSize(t)
+			switch {
+			case constant:
+				shift(index.ZExtValue() * size)
+			case !typeHasPointers(t):
+				// The ranges stay inside an element that has no pointer words.
+				ranges = nil
+			default:
+				element := ranges
+				ranges = nil
+				for k := range uint64(length) {
+					for _, r := range element {
+						ranges = append(ranges, [2]uint64{r[0] + k*size, r[1] + k*size})
+					}
+				}
+			}
+		default:
+			return nil, false
+		}
+	}
+	return ranges, true
 }
 
 // returnsOwned reports whether a call to callee returns references that the

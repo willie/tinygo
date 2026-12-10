@@ -154,6 +154,30 @@ func integers() int {
 	return result
 }
 
+type tagged struct {
+	n   *node
+	tag int
+}
+
+// fillStack stores into stack arrays with a run-time index. Their pointers
+// are still released on return.
+//
+//go:noinline
+func fillStack(n int) int {
+	var plain [4]*node
+	var nested [2][2]tagged
+	for i := 0; i < n; i++ {
+		plain[i] = &node{value: i}
+		nested[i/2][i%2] = tagged{&node{value: i}, i}
+		nested[i/2][i%2].tag++
+	}
+	return plain[n-1].value + nested[1][1].n.value + nested[1][1].tag
+}
+
+func stackArrays() int {
+	return fillStack(4)
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -176,6 +200,7 @@ func main() {
 		{"results", results},
 		{"swap", swap},
 		{"integers", integers},
+		{"arrays", stackArrays},
 	} {
 		before := live()
 		result := c.run()
