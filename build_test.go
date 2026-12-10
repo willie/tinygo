@@ -487,6 +487,19 @@ func TestBuild(t *testing.T) {
 			}
 		})
 
+		// Reference counting frees what each case in rc.go allocates.
+		for _, opt := range []string{"0", "2"} {
+			t.Run("opt="+opt+"-rc", func(t *testing.T) {
+				t.Parallel()
+				opts := optionsFromTarget("", sema)
+				opts.Opt = opt
+				opts.GC = "rc"
+				opts.Scheduler = "none"
+				opts.Tags = []string{"rcdebug"}
+				runTestWithConfig("rc.go", t, opts, nil, nil)
+			})
+		}
+
 		// Regression test: at -opt=0 the compiler does not always remove a
 		// local escaping through Queue.Push, so runGC used to allocate while
 		// marking the runqueue. runGC is //go:noheap, so a regression here

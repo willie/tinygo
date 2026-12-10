@@ -1,0 +1,153 @@
+package main
+
+// Tests reference counting (-gc=rc). Each case prints its result and the
+// number of heap objects it left behind.
+
+import (
+	"runtime"
+	"sync/atomic"
+	"unsafe"
+)
+
+type node struct {
+	left, right *node
+	value       int
+}
+
+func build(depth int) *node {
+	if depth == 0 {
+		return &node{value: 1}
+	}
+	return &node{left: build(depth - 1), right: build(depth - 1), value: 1}
+}
+
+func (n *node) sum() int {
+	if n == nil {
+		return 0
+	}
+	return n.value + n.left.sum() + n.right.sum()
+}
+
+func tree() int {
+	return build(10).sum()
+}
+
+// list reverses a linked list in place, which moves every pointer through
+// loop variables that swap on each iteration.
+func list() int {
+	var head *node
+	for i := 0; i < 1000; i++ {
+		head = &node{left: head, value: i}
+	}
+	for round := 0; round < 3; round++ {
+		var prev *node
+		for n := head; n != nil; {
+			next := n.left
+			n.left = prev
+			prev, n = n, next
+		}
+		head = prev
+	}
+	return head.value
+}
+
+func slices() int {
+	var all []*node
+	for i := 0; i < 100; i++ {
+		all = append(all, &node{value: i})
+	}
+	half := make([]*node, 50)
+	copy(half, all[50:])
+	copy(all, all[1:])
+	var onStack [4]*node
+	copy(onStack[:], half)
+	half[0] = nil
+	return all[0].value + half[49].value + onStack[0].value + len(all)
+}
+
+var globalMap = map[int]*node{}
+
+func maps() int {
+	local := map[string]*node{}
+	for i := 0; i < 100; i++ {
+		globalMap[i] = &node{value: i}
+		local[string(rune('a'+i%26))] = globalMap[i]
+	}
+	total := len(local)
+	for _, n := range globalMap {
+		total += n.value
+	}
+	for i := 0; i < 100; i++ {
+		delete(globalMap, i)
+	}
+	return total
+}
+
+type shape interface{ area() int }
+
+type square struct{ side *node }
+
+func (s square) area() int { return s.side.value * s.side.value }
+
+func interfaces() int {
+	shapes := []shape{square{&node{value: 3}}, &square{&node{value: 4}}}
+	total := 0
+	for _, s := range shapes {
+		total += s.area()
+	}
+	var boxed any = [2]int16{1, 2}
+	return total + int(boxed.([2]int16)[1])
+}
+
+func closures() int {
+	counter := &node{}
+	add := func(n int) { counter.value += n }
+	for i := 0; i < 10; i++ {
+		add(i)
+	}
+	defer add(100)
+	return counter.value
+}
+
+func pair() (*node, *node) {
+	return &node{value: 1}, &node{value: 2}
+}
+
+func results() int {
+	a, b := pair()
+	return a.value + b.value
+}
+
+var swapped unsafe.Pointer
+
+func swap() int {
+	atomic.StorePointer(&swapped, unsafe.Pointer(&node{value: 7}))
+	old := (*node)(atomic.SwapPointer(&swapped, nil))
+	return old.value
+}
+
+func live() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapObjects
+}
+
+func main() {
+	for _, c := range []struct {
+		name string
+		run  func() int
+	}{
+		{"tree", tree},
+		{"list", list},
+		{"slices", slices},
+		{"maps", maps},
+		{"interfaces", interfaces},
+		{"closures", closures},
+		{"results", results},
+		{"swap", swap},
+	} {
+		before := live()
+		result := c.run()
+		println(c.name, result, "left behind", live()-before)
+	}
+}

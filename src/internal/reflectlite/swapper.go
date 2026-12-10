@@ -25,7 +25,8 @@ func Swapper(slice interface{}) func(i, j int) {
 	size := typ.Size()
 
 	header := (*sliceHeader)(v.value)
-	tmp := unsafe.Pointer(&make([]byte, size)[0])
+	// The buffer has the layout of an element so the GC sees its pointers.
+	tmp := alloc(size, v.typecode.elem().gcLayout())
 
 	return func(i, j int) {
 		if uint(i) >= uint(header.len) || uint(j) >= uint(header.len) {

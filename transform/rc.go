@@ -1,0 +1,536 @@
+package transform
+
+// This file implements -gc=rc. It inserts calls to the reference counting
+// functions of src/runtime/rc.go into every function, before optimization.
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/tinygo-org/tinygo/internal/llvmutil"
+	"tinygo.org/x/go-llvm"
+)
+
+// rcFunctions are the runtime functions this pass inserts calls to.
+var rcFunctions = []string{"runtime.rcRetain", "runtime.rcRelease", "runtime.rcCopy", "runtime.rcClear"}
+
+// rcWrappers are runtime functions that only call llvm.memcpy, llvm.memmove
+// or llvm.memset. Calls to them are counted, so their bodies are not.
+var rcWrappers = []string{"runtime.memcpy", "runtime.memmove", "runtime.memzero"}
+
+// maxRCLeaves bounds the pointers in one value or stack variable.
+const maxRCLeaves = 1024
+
+// A pointerLeaf locates one pointer inside a value of some type.
+type pointerLeaf struct {
+	path   []int  // struct field and array indices, outermost first
+	offset uint64 // offset in bytes from the start of the value
+}
+
+type rcPass struct {
+	mod         llvm.Module
+	ctx         llvm.Context
+	builder     llvm.Builder
+	targetData  llvm.TargetData
+	ptrType     llvm.Type
+	uintptrType llvm.Type
+
+	retain, release, copy, clear llvm.Value
+	owned                        map[llvm.Value]bool // allocators, which return an owned reference
+	skip                         map[llvm.Value]bool // functions that are not instrumented
+
+	// Per function.
+	fn         llvm.Value
+	entryFirst llvm.Value   // original first instruction of the entry block
+	slots      []llvm.Value // hidden stack slots, each holding one pointer
+}
+
+// InsertReferenceCounts adds reference counting to every function in the
+// module. It must run before any optimization pass.
+func InsertReferenceCounts(mod llvm.Module) []error {
+	p := &rcPass{
+		mod:        mod,
+		ctx:        mod.Context(),
+		builder:    mod.Context().NewBuilder(),
+		targetData: llvm.NewTargetData(mod.DataLayout()),
+		retain:     mod.NamedFunction("runtime.rcRetain"),
+		release:    mod.NamedFunction("runtime.rcRelease"),
+		copy:       mod.NamedFunction("runtime.rcCopy"),
+		clear:      mod.NamedFunction("runtime.rcClear"),
+		owned:      map[llvm.Value]bool{},
+	}
+	defer p.builder.Dispose()
+	defer p.targetData.Dispose()
+	p.ptrType = llvm.PointerType(p.ctx.Int8Type(), 0)
+	p.uintptrType = p.ctx.IntType(p.targetData.PointerSize() * 8)
+	alloc := mod.NamedFunction("runtime.alloc")
+	for _, fn := range []llvm.Value{p.retain, p.release, p.copy, p.clear, alloc} {
+		if fn.IsNil() || fn.IsDeclaration() {
+			return []error{fmt.Errorf("-gc=rc: the runtime does not define the reference counting functions")}
+		}
+	}
+	p.owned[alloc] = true
+	if fn := mod.NamedFunction("runtime.allocManual"); !fn.IsNil() {
+		p.owned[fn] = true
+	}
+	p.skip = p.uninstrumented(p.retain, p.release, p.copy, p.clear, alloc)
+
+	var functions []llvm.Value
+	for fn := range llvmutil.Functions(mod) {
+		if !fn.IsDeclaration() && !p.skip[fn] {
+			functions = append(functions, fn)
+		}
+	}
+	var errs []error
+	for _, fn := range functions {
+		if err := p.function(fn); err != nil {
+			errs = append(errs, err)
+		}
+		// Counting reads and writes memory that the function did not before.
+		for _, name := range rcStaleAttributes {
+			kind := llvm.AttributeKindID(name)
+			for i := -1; i <= fn.ParamsCount(); i++ {
+				fn.RemoveEnumAttributeAtIndex(i, kind)
+			}
+		}
+	}
+	return errs
+}
+
+// rcStaleAttributes are attributes inferred before this pass that the calls
+// it inserts can make false.
+var rcStaleAttributes = []string{
+	"memory", "readnone", "readonly", "writeonly", "captures", "nofree",
+	"nosync", "norecurse", "willreturn", "mustprogress", "speculatable",
+}
+
+// uninstrumented returns the memory manager, which the compiler has marked,
+// and everything the roots call. Counting inside those would recurse.
+func (p *rcPass) uninstrumented(roots ...llvm.Value) map[llvm.Value]bool {
+	skip := map[llvm.Value]bool{}
+	for fn := range llvmutil.Functions(p.mod) {
+		if !fn.GetStringAttributeAtIndex(-1, "tinygo-norc").IsNil() {
+			skip[fn] = true
+		}
+	}
+	for _, name := range rcWrappers {
+		if fn := p.mod.NamedFunction(name); !fn.IsNil() {
+			skip[fn] = true
+		}
+	}
+	visited := map[llvm.Value]bool{}
+	for len(roots) != 0 {
+		fn := roots[len(roots)-1]
+		roots = roots[:len(roots)-1]
+		if visited[fn] {
+			continue
+		}
+		visited[fn] = true
+		skip[fn] = true
+		for bb := range llvmutil.BasicBlocks(fn) {
+			for inst := range llvmutil.Instructions(bb) {
+				if inst.IsACallInst().IsNil() {
+					continue
+				}
+				if callee := inst.CalledValue().IsAFunction(); !callee.IsNil() && !callee.IsDeclaration() {
+					roots = append(roots, callee)
+				}
+			}
+		}
+	}
+	return skip
+}
+
+// function instruments one function.
+func (p *rcPass) function(fn llvm.Value) error {
+	p.fn = fn
+	p.slots = nil
+	p.entryFirst = fn.EntryBasicBlock().FirstInstruction()
+
+	// Collect the instructions first so that inserted ones are not instrumented.
+	var allocas, loads, stores, calls, copies, clears, phis, rets, swaps, lifetimes []llvm.Value
+	for bb := range llvmutil.BasicBlocks(fn) {
+		for inst := range llvmutil.Instructions(bb) {
+			switch {
+			case !inst.IsAAllocaInst().IsNil():
+				allocas = append(allocas, inst)
+			case !inst.IsALoadInst().IsNil():
+				if typeHasPointers(inst.Type()) {
+					loads = append(loads, inst)
+				}
+			case !inst.IsAStoreInst().IsNil():
+				if typeHasPointers(inst.Operand(0).Type()) {
+					stores = append(stores, inst)
+				}
+			case !inst.IsAPHINode().IsNil():
+				if typeHasPointers(inst.Type()) {
+					phis = append(phis, inst)
+				}
+			case !inst.IsAReturnInst().IsNil():
+				rets = append(rets, inst)
+			case !inst.IsAInvokeInst().IsNil():
+				return errorAt(inst, "-gc=rc: invoke instructions are not supported")
+			case inst.InstructionOpcode() == llvm.AtomicRMW, inst.InstructionOpcode() == llvm.AtomicCmpXchg:
+				if inst.Operand(1).Type().TypeKind() == llvm.PointerTypeKind {
+					swaps = append(swaps, inst)
+				}
+			case !inst.IsACallInst().IsNil():
+				if !inst.CalledValue().IsAInlineAsm().IsNil() {
+					continue
+				}
+				name := inst.CalledValue().Name()
+				switch {
+				case strings.HasPrefix(name, "llvm.lifetime."):
+					lifetimes = append(lifetimes, inst)
+				case strings.HasPrefix(name, "llvm.memcpy."), strings.HasPrefix(name, "llvm.memmove."),
+					name == "runtime.memcpy", name == "runtime.memmove":
+					copies = append(copies, inst)
+				case strings.HasPrefix(name, "llvm.memset."), name == "runtime.memzero":
+					clears = append(clears, inst)
+				case strings.HasPrefix(name, "llvm."):
+					// Other intrinsics do not produce heap pointers.
+				case inst.Type().TypeKind() != llvm.VoidTypeKind && typeHasPointers(inst.Type()):
+					calls = append(calls, inst)
+				}
+			}
+		}
+	}
+
+	// Stack variables start out zeroed, so the first store into one releases
+	// nothing. They stay live outside their lifetime markers, so those go.
+	for _, inst := range lifetimes {
+		inst.EraseFromParentAsInstruction()
+	}
+	type stackVar struct {
+		alloca llvm.Value
+		leaves []pointerLeaf
+	}
+	var stackVars []stackVar
+	for _, alloca := range allocas {
+		p.before(llvm.NextInstruction(alloca))
+		p.builder.CreateStore(llvm.ConstNull(alloca.AllocatedType()), alloca)
+		leaves, err := p.leaves(alloca, alloca.AllocatedType())
+		if err != nil {
+			return err
+		}
+		// A pointer word that also receives other data is not counted.
+		raw, ok := p.rawData(alloca, 0, nil)
+		if !ok {
+			continue
+		}
+		leaves = slices.DeleteFunc(leaves, func(leaf pointerLeaf) bool {
+			return slices.ContainsFunc(raw, func(r [2]uint64) bool {
+				return r[0] < leaf.offset+uint64(p.targetData.PointerSize()) && leaf.offset < r[1]
+			})
+		})
+		if len(leaves) == 0 {
+			continue
+		}
+		if alloca.InstructionParent() != fn.EntryBasicBlock() {
+			return errorAt(alloca, "-gc=rc: stack variable with pointers outside the entry block")
+		}
+		stackVars = append(stackVars, stackVar{alloca, leaves})
+	}
+
+	for _, inst := range loads {
+		if err := p.hold([]llvm.Value{inst}, llvm.NextInstruction(inst), false); err != nil {
+			return err
+		}
+	}
+	for _, inst := range calls {
+		if err := p.hold([]llvm.Value{inst}, llvm.NextInstruction(inst), p.returnsOwned(inst.CalledValue())); err != nil {
+			return err
+		}
+	}
+	// The phi nodes of a block change at once, so they are held as a group.
+	for len(phis) != 0 {
+		n := 1
+		for n < len(phis) && phis[n].InstructionParent() == phis[0].InstructionParent() {
+			n++
+		}
+		next := llvm.NextInstruction(phis[n-1])
+		for !next.IsAPHINode().IsNil() {
+			next = llvm.NextInstruction(next)
+		}
+		if err := p.hold(phis[:n], next, false); err != nil {
+			return err
+		}
+		phis = phis[n:]
+	}
+
+	for _, inst := range stores {
+		value, dst := inst.Operand(0), inst.Operand(1)
+		leaves, err := p.leaves(inst, value.Type())
+		if err != nil {
+			return err
+		}
+		p.before(inst)
+		olds := make([]llvm.Value, len(leaves))
+		for i, leaf := range leaves {
+			p.call(p.retain, p.extract(value, leaf))
+			olds[i] = p.builder.CreateLoad(p.ptrType, p.address(dst, leaf), "rc.old")
+		}
+		p.before(llvm.NextInstruction(inst))
+		for _, old := range olds {
+			p.call(p.release, old)
+		}
+	}
+
+	for _, inst := range swaps {
+		// The new value is the last operand of both instructions.
+		newValue := inst.Operand(inst.OperandsCount() - 1)
+		p.before(inst)
+		p.call(p.retain, newValue)
+		next := llvm.NextInstruction(inst)
+		if inst.InstructionOpcode() == llvm.AtomicRMW {
+			// The reference that memory owned passes to the result.
+			if err := p.hold([]llvm.Value{inst}, next, true); err != nil {
+				return err
+			}
+			continue
+		}
+		// A compare-and-swap that fails did not store the new value.
+		p.before(next)
+		old := p.builder.CreateExtractValue(inst, 0, "rc.old")
+		swapped := p.builder.CreateExtractValue(inst, 1, "rc.swapped")
+		p.call(p.release, p.builder.CreateSelect(swapped, old, newValue, "rc.dropped"))
+	}
+
+	for _, inst := range copies {
+		p.before(inst)
+		p.call(p.copy, inst.Operand(0), inst.Operand(1), p.size(inst.Operand(2)))
+	}
+	for _, inst := range clears {
+		// The size is the last argument before the flags or the context.
+		size := inst.Operand(1)
+		if strings.HasPrefix(inst.CalledValue().Name(), "llvm.memset.") {
+			size = inst.Operand(2)
+		}
+		p.before(inst)
+		p.call(p.clear, inst.Operand(0), p.size(size))
+	}
+
+	for _, ret := range rets {
+		p.before(ret)
+		if ret.OperandsCount() != 0 {
+			value := ret.Operand(0)
+			leaves, err := p.leaves(ret, value.Type())
+			if err != nil {
+				return err
+			}
+			for _, leaf := range leaves {
+				p.call(p.retain, p.extract(value, leaf))
+			}
+		}
+		for _, slot := range p.slots {
+			p.call(p.release, p.builder.CreateLoad(p.ptrType, slot, "rc.held"))
+		}
+		for _, v := range stackVars {
+			for _, leaf := range v.leaves {
+				p.call(p.release, p.builder.CreateLoad(p.ptrType, p.address(v.alloca, leaf), "rc.local"))
+			}
+		}
+	}
+	return nil
+}
+
+// rawData returns the byte ranges of the stack variable that a value without
+// pointers is stored into. It reports false if it cannot tell.
+func (p *rcPass) rawData(ptr llvm.Value, offset uint64, raw [][2]uint64) ([][2]uint64, bool) {
+	for _, use := range getUses(ptr) {
+		switch {
+		case !use.IsAStoreInst().IsNil():
+			if t := use.Operand(0).Type(); use.Operand(1) == ptr && !typeHasPointers(t) {
+				raw = append(raw, [2]uint64{offset, offset + p.targetData.TypeStoreSize(t)})
+			}
+		case !use.IsAGetElementPtrInst().IsNil():
+			fieldOffset, ok := p.gepOffset(use)
+			if ok {
+				raw, ok = p.rawData(use, offset+fieldOffset, raw)
+			}
+			if !ok {
+				return nil, false
+			}
+		}
+	}
+	return raw, true
+}
+
+// gepOffset returns the byte offset that a getelementptr instruction adds,
+// if all its indices are constant and not negative.
+func (p *rcPass) gepOffset(gep llvm.Value) (uint64, bool) {
+	t := gep.GEPSourceElementType()
+	var offset uint64
+	for i := 1; i < gep.OperandsCount(); i++ {
+		index := gep.Operand(i)
+		if index.IsAConstantInt().IsNil() || index.SExtValue() < 0 {
+			return 0, false
+		}
+		n := index.ZExtValue()
+		switch {
+		case i == 1:
+			offset += n * p.targetData.TypeAllocSize(t)
+		case t.TypeKind() == llvm.StructTypeKind:
+			offset += p.targetData.ElementOffset(t, int(n))
+			t = t.StructElementTypes()[n]
+		case t.TypeKind() == llvm.ArrayTypeKind:
+			t = t.ElementType()
+			offset += n * p.targetData.TypeAllocSize(t)
+		default:
+			return 0, false
+		}
+	}
+	return offset, true
+}
+
+// returnsOwned reports whether a call to callee returns references that the
+// caller must release. Anything else returns a pointer it has not retained.
+func (p *rcPass) returnsOwned(callee llvm.Value) bool {
+	fn := callee.IsAFunction()
+	switch {
+	case fn.IsNil():
+		return true // function pointer, assumed to be a Go function
+	case p.owned[fn]:
+		return true
+	case p.skip[fn]:
+		return false
+	case fn.IsDeclaration():
+		// An interface method call is a declaration until interface lowering.
+		stub := llvmutil.ReadInterfaceStub(fn)
+		return stub != nil && stub.Invoke != ""
+	}
+	return true
+}
+
+// hold keeps the pointers in values alive until the values are computed again
+// or the function returns. If owned is false, the pointers are retained first.
+func (p *rcPass) hold(values []llvm.Value, next llvm.Value, owned bool) error {
+	type held struct {
+		value llvm.Value
+		leaf  pointerLeaf
+		slot  llvm.Value
+	}
+	var all []held
+	for _, value := range values {
+		leaves, err := p.leaves(value, value.Type())
+		if err != nil {
+			return err
+		}
+		for _, leaf := range leaves {
+			all = append(all, held{value, leaf, p.newSlot()})
+		}
+	}
+	// Retain everything before releasing anything. An earlier pointer of one
+	// value may be the new pointer of another.
+	p.before(next)
+	olds := make([]llvm.Value, len(all))
+	for i, h := range all {
+		ptr := p.extract(h.value, h.leaf)
+		if !owned {
+			p.call(p.retain, ptr)
+		}
+		olds[i] = p.builder.CreateLoad(p.ptrType, h.slot, "rc.prev")
+		p.builder.CreateStore(ptr, h.slot)
+	}
+	for _, old := range olds {
+		p.call(p.release, old)
+	}
+	return nil
+}
+
+// newSlot creates a hidden stack slot holding a nil pointer.
+func (p *rcPass) newSlot() llvm.Value {
+	p.before(p.entryFirst)
+	slot := p.builder.CreateAlloca(p.ptrType, "rc.slot")
+	p.builder.CreateStore(llvm.ConstNull(p.ptrType), slot)
+	p.slots = append(p.slots, slot)
+	return slot
+}
+
+// before positions the builder before inst. A call that can be inlined needs
+// a debug location in a function that has debug information.
+func (p *rcPass) before(inst llvm.Value) {
+	p.builder.SetInsertPointBefore(inst)
+	if sp := p.fn.Subprogram(); sp.C != nil && inst.InstructionDebugLoc().C == nil {
+		p.builder.SetCurrentDebugLocation(0, 0, sp, llvm.Metadata{})
+	}
+}
+
+// call calls a runtime function at the builder's position. Runtime functions
+// take a trailing context parameter, which is unused.
+func (p *rcPass) call(fn llvm.Value, args ...llvm.Value) {
+	if (fn == p.retain || fn == p.release) && !args[0].IsAConstant().IsNil() {
+		return // constants never point into the heap
+	}
+	args = append(args, llvm.Undef(p.ptrType))
+	p.builder.CreateCall(fn.GlobalValueType(), fn, args, "")
+}
+
+// size converts the size argument of a memory intrinsic to a uintptr.
+func (p *rcPass) size(size llvm.Value) llvm.Value {
+	switch width := size.Type().IntTypeWidth(); {
+	case width < p.uintptrType.IntTypeWidth():
+		return p.builder.CreateZExt(size, p.uintptrType, "")
+	case width > p.uintptrType.IntTypeWidth():
+		return p.builder.CreateTrunc(size, p.uintptrType, "")
+	}
+	return size
+}
+
+// extract returns the pointer at leaf in value.
+func (p *rcPass) extract(value llvm.Value, leaf pointerLeaf) llvm.Value {
+	for _, index := range leaf.path {
+		value = p.builder.CreateExtractValue(value, index, "")
+	}
+	return value
+}
+
+// address returns the address of the pointer at leaf in the value at ptr.
+func (p *rcPass) address(ptr llvm.Value, leaf pointerLeaf) llvm.Value {
+	if leaf.offset == 0 {
+		return ptr
+	}
+	offset := llvm.ConstInt(p.uintptrType, leaf.offset, false)
+	return p.builder.CreateInBoundsGEP(p.ctx.Int8Type(), ptr, []llvm.Value{offset}, "")
+}
+
+// leaves returns the location of every pointer in a value of type t. The
+// instruction is only used to report an error.
+func (p *rcPass) leaves(inst llvm.Value, t llvm.Type) ([]pointerLeaf, error) {
+	var leaves []pointerLeaf
+	var walk func(t llvm.Type, path []int, offset uint64) error
+	walk = func(t llvm.Type, path []int, offset uint64) error {
+		switch t.TypeKind() {
+		case llvm.PointerTypeKind:
+			if len(leaves) == maxRCLeaves {
+				return errorAt(inst, fmt.Sprintf("-gc=rc: value with more than %d pointers", maxRCLeaves))
+			}
+			leaves = append(leaves, pointerLeaf{append([]int(nil), path...), offset})
+		case llvm.StructTypeKind:
+			for i, elem := range t.StructElementTypes() {
+				if err := walk(elem, append(path, i), offset+p.targetData.ElementOffset(t, i)); err != nil {
+					return err
+				}
+			}
+		case llvm.ArrayTypeKind:
+			elem := t.ElementType()
+			if !typeHasPointers(elem) {
+				return nil
+			}
+			size := p.targetData.TypeAllocSize(elem)
+			for i := 0; i < t.ArrayLength(); i++ {
+				if err := walk(elem, append(path, i), offset+uint64(i)*size); err != nil {
+					return err
+				}
+			}
+		case llvm.VectorTypeKind:
+			if typeHasPointers(t) {
+				return errorAt(inst, "-gc=rc: vector of pointers")
+			}
+		}
+		return nil
+	}
+	err := walk(t, nil, 0)
+	return leaves, err
+}

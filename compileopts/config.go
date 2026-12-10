@@ -142,12 +142,19 @@ func (c *Config) GOMIPS() string {
 // BuildTags returns the complete list of build tags used during this build.
 func (c *Config) BuildTags() []string {
 	tags := append([]string(nil), c.Target.BuildTags...) // copy slice (avoid a race)
+	gc := c.GC()
+	if gc == "rc" {
+		// Reference counting uses the heap and object layouts of the precise
+		// collector.
+		tags = append(tags, "gc.rc")
+		gc = "precise"
+	}
 	tags = append(tags, []string{
-		"tinygo",                                     // that's the compiler
-		"purego",                                     // to get various crypto packages to work
-		"osusergo",                                   // to get os/user to work
-		"math_big_pure_go",                           // to get math/big to work
-		"gc." + c.GC(), "scheduler." + c.Scheduler(), // used inside the runtime package
+		"tinygo",                                 // that's the compiler
+		"purego",                                 // to get various crypto packages to work
+		"osusergo",                               // to get os/user to work
+		"math_big_pure_go",                       // to get math/big to work
+		"gc." + gc, "scheduler." + c.Scheduler(), // used inside the runtime package
 		"tinygo.unwind." + c.PanicUnwind(),
 		"serial." + c.Serial()}...) // used inside the machine package
 	switch c.Scheduler() {
@@ -173,7 +180,7 @@ func (c *Config) ShadowStack() bool {
 }
 
 // GC returns the garbage collection strategy in use on this platform. Valid
-// values are "none", "leaking", "conservative" and "precise".
+// values are "none", "leaking", "conservative", "precise" and "rc".
 func (c *Config) GC() string {
 	if c.Options.GC != "" {
 		return c.Options.GC

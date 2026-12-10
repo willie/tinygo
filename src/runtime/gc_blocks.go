@@ -527,7 +527,7 @@ func alloc(size uintptr, layout unsafe.Pointer) unsafe.Pointer {
 			break
 		}
 
-		if !ranGC && gcInhibit == 0 {
+		if !ranGC && gcInhibit == 0 && !rcEnabled {
 			// Run the collector and try again.
 			freeBytes := runGC()
 			ranGC = true
@@ -675,6 +675,9 @@ func freeTaskStack(addr uintptr) {
 
 // GC performs a garbage collection cycle.
 func GC() {
+	if rcEnabled {
+		return // marking would overwrite the counts in objHeader.next
+	}
 	gcLock.Lock()
 	runGC()
 	gcLock.Unlock()
@@ -1143,6 +1146,9 @@ var count4LUT = [16]uint8{
 }
 
 func SetFinalizer(obj interface{}, finalizer interface{}) {
+	if rcEnabled {
+		return // finalizers are run by the tracing collector, which never runs
+	}
 	// Validate the arguments up front, like the standard library does, so misuse
 	// fails fast at registration instead of corrupting state when the finalizer
 	// is later invoked. reflectlite cannot inspect a func's signature, so the

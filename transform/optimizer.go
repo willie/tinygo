@@ -86,6 +86,15 @@ func Optimize(mod llvm.Module, config *compileopts.Config) []error {
 		}
 	}
 
+	if config.GC() == "rc" {
+		// Count references on the IR as the compiler produced it: once LLVM
+		// has rewritten pointer loads and stores, they can no longer all be
+		// recognized.
+		if errs := InsertReferenceCounts(mod); len(errs) != 0 {
+			return errs
+		}
+	}
+
 	opts := llvm.NewPassBuilderOptions()
 	defer opts.Dispose()
 	prepPasses := "globaldce,globalopt,ipsccp," + instcombine() + ",adce,function-attrs"
@@ -292,6 +301,8 @@ func pruneRuntimeStartup(mod llvm.Module) error {
 // PrepareRuntimeStartup resolves startup checks before interpreting initializers.
 func PrepareRuntimeStartup(mod llvm.Module) error {
 	defer exportFunctions(mod, functionsUsedInTransforms).restore()
+	// Nothing calls these until InsertReferenceCounts has run.
+	defer exportFunctions(mod, rcFunctions).restore()
 	options := llvm.NewPassBuilderOptions()
 	defer options.Dispose()
 	err := mod.RunPasses("globaldce,function-attrs,adce,globaldce", llvm.TargetMachine{}, options)

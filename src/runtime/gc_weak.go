@@ -22,6 +22,10 @@ var (
 
 //go:linkname registerWeakPointer weak.runtime_registerWeakPointer
 func registerWeakPointer(ptr unsafe.Pointer) unsafe.Pointer {
+	if rcEnabled {
+		// Nothing clears a weak handle when reference counting frees its target.
+		runtimeFatal("weak pointers are not supported with -gc=rc")
+	}
 	enc := ^uintptr(ptr)
 	weakLock.Lock()
 	if h := weakHandles[enc]; h != nil {
