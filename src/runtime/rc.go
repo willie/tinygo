@@ -22,6 +22,106 @@ var (
 	rcFreeing bool
 )
 
+// The heap is split into chunks of rcChunk blocks. For each chunk whose last
+// block is a tail, rcTable holds the start and head of the object there.
+const rcChunk = 64
+
+type rcChunkEntry struct {
+	start, head gcBlock
+}
+
+// rcTable is at the end of the heap metadata, after the block states.
+var rcTable unsafe.Pointer
+
+func rcEntry(chunk gcBlock) *rcChunkEntry {
+	return (*rcChunkEntry)(unsafe.Add(rcTable, uintptr(chunk)*unsafe.Sizeof(rcChunkEntry{})))
+}
+
+// rcFindHead is findHead in time independent of the object size. It walks at
+// most to the end of the chunk of b and then reads the table.
+func rcFindHead(b gcBlock) gcBlock {
+	head := b
+	for last := b | (rcChunk - 1); ; {
+		if head > last {
+			head = rcEntry(last / rcChunk).head
+			break
+		}
+		stateByte := head.stateByte()
+		if stateByte == blockStateByteAllTails {
+			head += blocksPerStateByte - head%blocksPerStateByte
+			continue
+		}
+		if head.stateFromByte(stateByte) != blockStateTail {
+			break
+		}
+		head++
+	}
+	if rcDebug && head != b.walkToHead() {
+		runtimeFatal("rc: wrong object head")
+	}
+	return head
+}
+
+// rcFindStart is findStart in time independent of the object size.
+func rcFindStart(head gcBlock) gcBlock {
+	start := head
+	for first := head &^ (rcChunk - 1); start > first; {
+		prev := start - 1
+		if prev%blocksPerStateByte == blocksPerStateByte-1 && prev.stateByte() == blockStateByteAllTails {
+			start -= blocksPerStateByte
+			continue
+		}
+		if prev.state() != blockStateTail {
+			break
+		}
+		start--
+	}
+	if start%rcChunk == 0 && start != 0 && (start-1).state() == blockStateTail {
+		start = rcEntry(start/rcChunk - 1).start
+	}
+	if rcDebug && start != head.walkToStart() {
+		runtimeFatal("rc: wrong object start")
+	}
+	return start
+}
+
+// rcNoteObject records a new object in the table, for each chunk whose last
+// block is one of its tails.
+func rcNoteObject(start, head gcBlock) {
+	for last := start | (rcChunk - 1); last < head; last += rcChunk {
+		*rcEntry(last / rcChunk) = rcChunkEntry{start, head}
+	}
+}
+
+// rcHeapAddresses is calculateHeapAddresses with room for rcTable. Each chunk
+// costs its blocks, its block states and one table entry.
+func rcHeapAddresses() {
+	const entrySize = unsafe.Sizeof(rcChunkEntry{})
+	const chunkSize = rcChunk*bytesPerBlock + rcChunk/blocksPerStateByte + entrySize
+	total := heapEnd - heapStart
+	blocks := total / chunkSize * rcChunk
+	// The last chunk may be partial. Keep room for its entry and alignment.
+	if rest := total % chunkSize; rest > entrySize+rcAlign {
+		blocks += (rest - entrySize - rcAlign) / (bytesPerBlock + 1)
+	}
+	endBlock = gcBlock(blocks)
+	metadataStart = unsafe.Pointer(heapStart + blocks*bytesPerBlock)
+	chunks := (blocks + rcChunk - 1) / rcChunk
+	rcTable = unsafe.Pointer((heapEnd - chunks*entrySize) &^ (rcAlign - 1))
+	if (gcAsserts || rcDebug) && uintptr(metadataStart)+(blocks+blocksPerStateByte-1)/blocksPerStateByte > uintptr(rcTable) {
+		runtimeFatal("gc: metadata does not fit")
+	}
+}
+
+// rcGrowMetadata moves the block states and rcTable after the heap grew.
+func rcGrowMetadata(oldMetadataStart unsafe.Pointer, oldEndBlock gcBlock) {
+	oldTable := rcTable
+	rcHeapAddresses()
+	memcpy(metadataStart, oldMetadataStart, uintptr(oldEndBlock+blocksPerStateByte-1)/blocksPerStateByte)
+	chunks := uintptr(oldEndBlock+rcChunk-1) / rcChunk
+	memcpy(rcTable, oldTable, chunks*unsafe.Sizeof(rcChunkEntry{}))
+}
+
 // rcObject returns the header and head block of the live heap object that
 // addr points into. The header is nil if there is no such object.
 func rcObject(addr uintptr) (*objHeader, gcBlock) {

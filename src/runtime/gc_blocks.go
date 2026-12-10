@@ -148,6 +148,14 @@ func (b gcBlock) address() uintptr {
 // points to an allocated object. It returns the same block if this block
 // already points to the head.
 func (b gcBlock) findHead() gcBlock {
+	if rcEnabled {
+		return rcFindHead(b)
+	}
+	return b.walkToHead()
+}
+
+// walkToHead is findHead without the table of -gc=rc.
+func (b gcBlock) walkToHead() gcBlock {
 	for {
 		// Optimization: check whether the current block state byte (which
 		// contains the state of multiple blocks) is composed entirely of tail
@@ -180,6 +188,14 @@ func (b gcBlock) findHead() gcBlock {
 // findStart returns the first block of the object whose head is b. Like
 // findHead, it skips a whole state byte of tails at a time.
 func (b gcBlock) findStart() gcBlock {
+	if rcEnabled {
+		return rcFindStart(b)
+	}
+	return b.walkToStart()
+}
+
+// walkToStart is findStart without the table of -gc=rc.
+func (b gcBlock) walkToStart() gcBlock {
 	for b > 0 {
 		prev := b - 1
 		if prev%blocksPerStateByte == blocksPerStateByte-1 && prev.stateByte() == blockStateByteAllTails {
@@ -432,8 +448,12 @@ func setHeapEnd(newHeapEnd uintptr) {
 	// have been zero initialized.
 	heapEnd = newHeapEnd
 	oldEndBlock := endBlock
-	calculateHeapAddresses()
-	memcpy(metadataStart, oldMetadataStart, oldMetadataSize)
+	if rcEnabled {
+		rcGrowMetadata(oldMetadataStart, oldEndBlock)
+	} else {
+		calculateHeapAddresses()
+		memcpy(metadataStart, oldMetadataStart, oldMetadataSize)
+	}
 
 	// Note: the memcpy above assumes the heap grows enough so that the new
 	// metadata does not overlap the old metadata. If that isn't true, memmove
@@ -460,6 +480,10 @@ func setHeapEnd(newHeapEnd uintptr) {
 // This function can be called again when the heap size increases. The caller is
 // responsible for copying the metadata to the new location.
 func calculateHeapAddresses() {
+	if rcEnabled {
+		rcHeapAddresses()
+		return
+	}
 	totalSize := heapEnd - heapStart
 
 	// Allocate some memory to keep 2 bits of information about every block.
@@ -573,6 +597,9 @@ func alloc(size uintptr, layout unsafe.Pointer) unsafe.Pointer {
 	head := block + gcBlock(neededBlocks) - 1
 	setBlockStates(block, head, blockStateByteAllTails)
 	head.setState(blockStateHead)
+	if rcEnabled {
+		rcNoteObject(block, head)
+	}
 
 	// Create the object header.
 	size -= unsafe.Sizeof(objHeader{})

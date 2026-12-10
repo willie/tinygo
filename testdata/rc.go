@@ -337,6 +337,67 @@ func weakToGlobal() int {
 	return 1
 }
 
+var bigKeep [][]byte
+
+// bigObjectsLive uses pointers into a large slice at many offsets, a large
+// map and many weak pointers, while the heap grows.
+//
+//go:noinline
+func bigObjectsLive() int {
+	s := make([]*node, 20000)
+	for i := range s {
+		s[i] = &node{value: i}
+	}
+	m := map[int]*node{}
+	var ws []weak.Pointer[node]
+	var interior []weak.Pointer[*node]
+	total := 0
+	for i := 0; i < len(s); i += 3 {
+		p := &s[i]
+		total += (*p).value % 7
+		m[i] = *p
+		if i%30 == 0 {
+			ws = append(ws, weak.Make(*p))
+			interior = append(interior, weak.Make(p))
+		}
+		if i%2000 == 0 {
+			bigKeep = append(bigKeep, make([]byte, 256<<10))
+		}
+	}
+	for _, w := range ws {
+		if w.Value() == nil {
+			total = -1
+		}
+	}
+	for i, w := range interior {
+		if w.Value() != &s[i*30] {
+			total = -1
+		}
+	}
+	return total + len(m)
+}
+
+// smallObjects fills the space of the large objects with small ones.
+//
+//go:noinline
+func smallObjects() int {
+	var list *node
+	for i := range 30000 {
+		list = &node{left: list, value: i}
+	}
+	n := 0
+	for p := list; p != nil; p = p.left {
+		n++
+	}
+	return n
+}
+
+func bigObjects() int {
+	total := bigObjectsLive()
+	bigKeep = nil
+	return total + smallObjects()
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -346,8 +407,6 @@ func live() uint64 {
 func main() {
 	// The first finalizer allocates the runtime's table of them.
 	runtime.SetFinalizer(new(node), func(*node) {})
-	// The first weak pointer allocates the runtime's table of them.
-	weak.Make(new(node))
 	for _, c := range []struct {
 		name string
 		run  func() int
@@ -367,6 +426,7 @@ func main() {
 		{"reflect", reflectGlobals},
 		{"weak", weakCycles},
 		{"handles", weakHandles},
+		{"big", bigObjects},
 		{"global", weakToGlobal},
 	} {
 		before := live()
