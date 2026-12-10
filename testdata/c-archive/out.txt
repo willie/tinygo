@@ -4,3 +4,4 @@ freed 42
 C released it
 narrow -1
 widen -1
+first 42

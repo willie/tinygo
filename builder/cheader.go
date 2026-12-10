@@ -70,6 +70,9 @@ func cHeader(pkg *loader.Package) []byte {
 extern "C" {
 #endif
 
+// Go is not safe for use by more than one thread at a time. That includes the
+// functions below and the release of the last reference to an object.
+
 // A pointer to a Go object that Go returns is a reference. Release it when
 // done, and retain it to keep another reference.
 void tinygo_retain(void *p);
@@ -137,10 +140,10 @@ func cType(t types.Type) (string, bool) {
 		switch t.Kind() {
 		case types.Bool:
 			return "bool", true
-		case types.Int8, types.Int16, types.Int32, types.Int64:
-			return t.Name() + "_t", true
-		case types.Uint8, types.Uint16, types.Uint32, types.Uint64:
-			return t.Name() + "_t", true
+		case types.Int8, types.Int16, types.Int32, types.Int64,
+			types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+			// Not t.Name, which is byte or rune for those aliases.
+			return types.Typ[t.Kind()].Name() + "_t", true
 		case types.Int:
 			return "intptr_t", true
 		case types.Uint, types.Uintptr:

@@ -54,6 +54,13 @@ func widen8(value C.int) C.int {
 	return C.int(widen(int(value)))
 }
 
+// first returns a byte, which is uint8_t in C.
+//
+//export first
+func first(b byte, r rune) byte {
+	return b + byte(r)
+}
+
 // C gets no declaration of these, their types work differently in C.
 //
 //export name

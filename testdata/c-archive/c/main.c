@@ -11,5 +11,6 @@ int main(void) {
 	printf("C released it\n");
 	printf("narrow %d\n", narrow(0x1ff));
 	printf("widen %d\n", widen8(0x1ff));
+	printf("first %d\n", first(40, 2));
 	return 0;
 }
