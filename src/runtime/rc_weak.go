@@ -55,6 +55,9 @@ func rcClearWeak(start uintptr) {
 		return
 	}
 	delete(weakHandles, start)
+	if len(weakHandles) == 0 {
+		weakHandles = nil // a map keeps the memory of its largest size
+	}
 	for n != nil {
 		next := n.next
 		n.ptr = 0

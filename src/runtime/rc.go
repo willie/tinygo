@@ -79,6 +79,10 @@ func rcRelease(p unsafe.Pointer) {
 func rcDying(h *objHeader) {
 	if head := blockFromAddr(uintptr(unsafe.Pointer(h))); finalizerBitGet(head.address()) {
 		rcClearWeak(head.findStart().address())
+		if finalizers == nil && cleanups == nil {
+			// rcDrain will not call rcFinalize, which clears the bit.
+			finalizerBitClear(head.address())
+		}
 	}
 }
 
