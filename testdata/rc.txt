@@ -6,3 +6,4 @@ interfaces 27 left behind 0
 closures 45 left behind 0
 results 3 left behind 0
 swap 7 left behind 0
+integers 1 left behind 0

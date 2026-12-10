@@ -67,7 +67,7 @@ func (b *builder) emitPointerPack(values []llvm.Value, pos token.Pos) llvm.Value
 		return b.dataPtrNull
 	} else if len(values) == 1 && values[0].Type().TypeKind() == llvm.PointerTypeKind {
 		return values[0]
-	} else if size <= uint64(b.ptrBits)/8 {
+	} else if size <= uint64(b.ptrBits)/8 && !b.ReferenceCounting {
 		// Packed data fits in a pointer, so store it directly inside the
 		// pointer.
 		if len(values) == 1 && values[0].Type().TypeKind() == llvm.IntegerTypeKind {
@@ -163,7 +163,7 @@ func (b *builder) emitPointerUnpack(ptr llvm.Value, valueTypes []llvm.Type) []ll
 	} else if len(valueTypes) == 1 && valueTypes[0].TypeKind() == llvm.PointerTypeKind {
 		// A single pointer is always stored directly.
 		return []llvm.Value{ptr}
-	} else if size <= uint64(b.ptrBits)/8 {
+	} else if size <= uint64(b.ptrBits)/8 && !b.ReferenceCounting {
 		// Packed data stored directly in pointer.
 		if len(valueTypes) == 1 && valueTypes[0].TypeKind() == llvm.IntegerTypeKind {
 			// Keep this cast in SSA form.

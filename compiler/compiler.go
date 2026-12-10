@@ -65,6 +65,7 @@ type Config struct {
 	Nobounds           bool // Whether to skip bounds checks
 	PanicStrategy      string
 	PanicUnwind        string
+	ReferenceCounting  bool // Whether pointer words may only hold pointers (-gc=rc).
 }
 
 // context contains function-independent data that should still be

@@ -132,6 +132,13 @@ func (p *rcPass) function(fn llvm.Value) error {
 	var allocas, loads, stores, calls, copies, clears, phis, rets, swaps, lifetimes []llvm.Value
 	for bb := range llvmutil.BasicBlocks(fn) {
 		for inst := range llvmutil.Instructions(bb) {
+			for i := range inst.OperandsCount() {
+				if op := inst.Operand(i); !op.IsNil() && op.IsConstant() {
+					if d := defined(op); d != op {
+						inst.SetOperand(i, d)
+					}
+				}
+			}
 			switch {
 			case !inst.IsAAllocaInst().IsNil():
 				allocas = append(allocas, inst)
@@ -316,6 +323,34 @@ func (p *rcPass) function(fn llvm.Value) error {
 		}
 	}
 	return nil
+}
+
+// defined returns the constant c with its undefined pointers replaced by nil,
+// because an undefined pointer may turn into any value and would be counted.
+func defined(c llvm.Value) llvm.Value {
+	t := c.Type()
+	if !typeHasPointers(t) {
+		return c
+	}
+	if c.IsUndef() {
+		return llvm.ConstNull(t)
+	}
+	if c.IsAConstantStruct().IsNil() && c.IsAConstantArray().IsNil() {
+		return c
+	}
+	fields := make([]llvm.Value, c.OperandsCount())
+	changed := false
+	for i := range fields {
+		fields[i] = defined(c.Operand(i))
+		changed = changed || fields[i] != c.Operand(i)
+	}
+	if !changed {
+		return c
+	}
+	if t.TypeKind() == llvm.ArrayTypeKind {
+		return llvm.ConstArray(t.ElementType(), fields)
+	}
+	return llvm.ConstNamedStruct(t, fields)
 }
 
 // rawData returns the byte ranges of the stack variable that a value without

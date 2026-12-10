@@ -718,7 +718,7 @@ func hashmapMakeReflect(keySize, valueSize, sizeHint uintptr, typeInfo, keyType 
 // rawToInterface reconstructs an interface{} from raw bytes at ptr.
 func rawToInterface(t *reflectlite.RawType, ptr unsafe.Pointer) interface{} {
 	var val unsafe.Pointer
-	if t.Size() <= unsafe.Sizeof(uintptr(0)) {
+	if t.Size() <= reflectliteInlineLimit(t) {
 		val = reflectliteLoadInlineValue(ptr, t)
 	} else {
 		val = ptr
@@ -726,6 +726,9 @@ func rawToInterface(t *reflectlite.RawType, ptr unsafe.Pointer) interface{} {
 	i := composeInterface(unsafe.Pointer(t), val)
 	return *(*interface{})(unsafe.Pointer(&i))
 }
+
+//go:linkname reflectliteInlineLimit internal/reflectlite.inlineLimit
+func reflectliteInlineLimit(t *reflectlite.RawType) uintptr
 
 //go:linkname reflectliteLoadInlineValue internal/reflectlite.loadInlineValue
 func reflectliteLoadInlineValue(ptr unsafe.Pointer, t *reflectlite.RawType) unsafe.Pointer
@@ -822,7 +825,7 @@ func hashmapInterfaceHash(itf interface{}, seed uintptr) uint32 {
 
 	value := (*_interface)(unsafe.Pointer(&itf)).value
 	ptr := value
-	if x.RawType().Size() <= unsafe.Sizeof(uintptr(0)) {
+	if x.RawType().Size() <= reflectliteInlineLimit(x.RawType()) {
 		// Value fits in pointer, so it's directly stored in the pointer.
 		ptr = unsafe.Pointer(&value)
 	}

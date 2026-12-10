@@ -126,6 +126,34 @@ func swap() int {
 	return old.value
 }
 
+var (
+	boxedInteger   any
+	capturedByFunc func() uintptr
+	finalized      int
+)
+
+// storeAddress stores the address of an object as an integer in an interface
+// and in a closure. Neither is a reference, so the object is freed on return.
+//
+//go:noinline
+func storeAddress() {
+	n := &node{value: 1}
+	runtime.SetFinalizer(n, func(*node) { finalized++ })
+	address := uintptr(unsafe.Pointer(n))
+	boxedInteger = address
+	capturedByFunc = func() uintptr { return address }
+}
+
+func integers() int {
+	storeAddress()
+	result := finalized
+	if boxedInteger.(uintptr) != capturedByFunc() {
+		result = -1
+	}
+	boxedInteger, capturedByFunc = nil, nil
+	return result
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -133,6 +161,8 @@ func live() uint64 {
 }
 
 func main() {
+	// The first finalizer allocates the runtime's table of them.
+	runtime.SetFinalizer(new(node), func(*node) {})
 	for _, c := range []struct {
 		name string
 		run  func() int
@@ -145,6 +175,7 @@ func main() {
 		{"closures", closures},
 		{"results", results},
 		{"swap", swap},
+		{"integers", integers},
 	} {
 		before := live()
 		result := c.run()

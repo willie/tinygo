@@ -170,7 +170,7 @@ func TypeAssert[T any](v Value) (T, bool) {
 		var zero T
 		return zero, false
 	}
-	if !v.isIndirect() && v.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+	if !v.isIndirect() && v.typecode.Size() <= inlineLimit(v.typecode) {
 		return *(*T)(unsafe.Pointer(&v.value)), true
 	}
 	return *(*T)(v.value), true
@@ -186,7 +186,7 @@ func valueInterfaceUnsafe(v Value) interface{} {
 		//     }
 		return *(*interface{})(v.value)
 	}
-	if v.isIndirect() && v.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+	if v.isIndirect() && v.typecode.Size() <= inlineLimit(v.typecode) {
 		// Value was indirect but must be put back directly in the interface
 		// value.
 		v.value = loadInlineValue(v.value, v.typecode)
@@ -461,7 +461,7 @@ func (v Value) CanSet() bool {
 func (v Value) Bool() bool {
 	switch v.Kind() {
 	case Bool:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(false) > scalarInlineLimit {
 			return *((*bool)(v.value))
 		} else {
 			return uintptr(v.value) != 0
@@ -484,31 +484,31 @@ func (v Value) CanInt() bool {
 func (v Value) Int() int64 {
 	switch v.Kind() {
 	case Int:
-		if v.isIndirect() || unsafe.Sizeof(int(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(int(0)) > scalarInlineLimit {
 			return int64(*(*int)(v.value))
 		} else {
 			return int64(int(uintptr(v.value)))
 		}
 	case Int8:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(int8(0)) > scalarInlineLimit {
 			return int64(*(*int8)(v.value))
 		} else {
 			return int64(int8(uintptr(v.value)))
 		}
 	case Int16:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(int16(0)) > scalarInlineLimit {
 			return int64(*(*int16)(v.value))
 		} else {
 			return int64(int16(uintptr(v.value)))
 		}
 	case Int32:
-		if v.isIndirect() || unsafe.Sizeof(int32(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(int32(0)) > scalarInlineLimit {
 			return int64(*(*int32)(v.value))
 		} else {
 			return int64(int32(uintptr(v.value)))
 		}
 	case Int64:
-		if v.isIndirect() || unsafe.Sizeof(int64(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(int64(0)) > scalarInlineLimit {
 			return int64(*(*int64)(v.value))
 		} else {
 			return int64(int64(uintptr(v.value)))
@@ -531,37 +531,37 @@ func (v Value) CanUint() bool {
 func (v Value) Uint() uint64 {
 	switch v.Kind() {
 	case Uintptr:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(uintptr(0)) > scalarInlineLimit {
 			return uint64(*(*uintptr)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
 		}
 	case Uint8:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(uint8(0)) > scalarInlineLimit {
 			return uint64(*(*uint8)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
 		}
 	case Uint16:
-		if v.isIndirect() {
+		if v.isIndirect() || unsafe.Sizeof(uint16(0)) > scalarInlineLimit {
 			return uint64(*(*uint16)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
 		}
 	case Uint:
-		if v.isIndirect() || unsafe.Sizeof(uint(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(uint(0)) > scalarInlineLimit {
 			return uint64(*(*uint)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
 		}
 	case Uint32:
-		if v.isIndirect() || unsafe.Sizeof(uint32(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(uint32(0)) > scalarInlineLimit {
 			return uint64(*(*uint32)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
 		}
 	case Uint64:
-		if v.isIndirect() || unsafe.Sizeof(uint64(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(uint64(0)) > scalarInlineLimit {
 			return uint64(*(*uint64)(v.value))
 		} else {
 			return uint64(uintptr(v.value))
@@ -584,7 +584,7 @@ func (v Value) CanFloat() bool {
 func (v Value) Float32() float32 {
 	switch v.Kind() {
 	case Float32:
-		if v.isIndirect() || unsafe.Sizeof(float32(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(float32(0)) > scalarInlineLimit {
 			// The float is stored as an external value on systems with 16-bit
 			// pointers.
 			return *(*float32)(v.value)
@@ -605,7 +605,7 @@ func (v Value) Float32() float32 {
 func (v Value) Float() float64 {
 	switch v.Kind() {
 	case Float32:
-		if v.isIndirect() || unsafe.Sizeof(float32(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(float32(0)) > scalarInlineLimit {
 			// The float is stored as an external value on systems with 16-bit
 			// pointers.
 			return float64(*(*float32)(v.value))
@@ -615,7 +615,7 @@ func (v Value) Float() float64 {
 			return float64(*(*float32)(unsafe.Pointer(&v.value)))
 		}
 	case Float64:
-		if v.isIndirect() || unsafe.Sizeof(float64(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(float64(0)) > scalarInlineLimit {
 			// For systems with 16-bit and 32-bit pointers.
 			return *(*float64)(v.value)
 		} else {
@@ -641,7 +641,7 @@ func (v Value) CanComplex() bool {
 func (v Value) Complex() complex128 {
 	switch v.Kind() {
 	case Complex64:
-		if v.isIndirect() || unsafe.Sizeof(complex64(0)) > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || unsafe.Sizeof(complex64(0)) > scalarInlineLimit {
 			// The complex number is stored as an external value on systems with
 			// 16-bit and 32-bit pointers.
 			return complex128(*(*complex64)(v.value))
@@ -955,7 +955,7 @@ func (v Value) Field(i int) Value {
 	size := v.typecode.Size()
 	fieldType := field.fieldType
 	fieldSize := fieldType.Size()
-	if v.isIndirect() || fieldSize > unsafe.Sizeof(uintptr(0)) {
+	if v.isIndirect() || fieldSize > inlineLimit(fieldType) {
 		// v.value was already a pointer to the value and it should stay that
 		// way.
 		return Value{
@@ -980,7 +980,7 @@ func (v Value) Field(i int) Value {
 		}
 	}
 
-	if size > unsafe.Sizeof(uintptr(0)) {
+	if size > inlineLimit(v.typecode) {
 		// The value was not stored in the interface before but will be
 		// afterwards, so load the value (from the correct offset) and return
 		// it.
@@ -1028,6 +1028,9 @@ func (v Value) Index(i int) Value {
 		// otherwise CanSet will return true for string elements (which is bad,
 		// strings are read-only).
 		s := *(*string)(v.value)
+		if unsafe.Sizeof(s[i]) > scalarInlineLimit {
+			return makeInt(v.flags&valueFlagExported, uint64(s[i]), uint8Type)
+		}
 		return Value{
 			typecode: uint8Type,
 			value:    unsafe.Pointer(uintptr(s[i])),
@@ -1048,7 +1051,7 @@ func (v Value) Index(i int) Value {
 				flags:    v.flags,
 			}
 		}
-		if elemSize > unsafe.Sizeof(uintptr(0)) {
+		if elemSize > inlineLimit(elemType) {
 			// The resulting value doesn't fit in a pointer so must be
 			// indirect. Also, because size != 0 this implies that the array
 			// length must be != 0, and thus that the total size is at least
@@ -1061,7 +1064,7 @@ func (v Value) Index(i int) Value {
 			}
 		}
 
-		if size > unsafe.Sizeof(uintptr(0)) || v.isIndirect() {
+		if size > inlineLimit(v.typecode) || v.isIndirect() {
 			// The element fits in a pointer, but the array is not stored in the pointer directly.
 			// Load the value from the pointer.
 			addr := unsafe.Add(v.value, elemSize*uintptr(i)) // pointer to new value
@@ -1180,13 +1183,13 @@ func genericKeyPtr(vkey *RawType, key Value) unsafe.Pointer {
 		// directly; load it using the same endian-safe approach as
 		// valueInterfaceUnsafe.
 		val := key.value
-		if key.isIndirect() && key.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+		if key.isIndirect() && key.typecode.Size() <= inlineLimit(key.typecode) {
 			val = loadInlineValue(key.value, key.typecode)
 		}
 		intf := composeInterface(unsafe.Pointer(key.typecode), val)
 		return unsafe.Pointer(&intf)
 	}
-	if key.isIndirect() || key.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+	if key.isIndirect() || key.typecode.Size() > inlineLimit(key.typecode) {
 		return key.value
 	}
 	return unsafe.Pointer(&key.value)
@@ -1213,7 +1216,7 @@ func (v Value) MapIndex(key Value) Value {
 		return elem.Elem()
 	} else if vkey.isBinary() {
 		var keyptr unsafe.Pointer
-		if key.isIndirect() || key.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+		if key.isIndirect() || key.typecode.Size() > inlineLimit(key.typecode) {
 			keyptr = key.value
 		} else {
 			keyptr = unsafe.Pointer(&key.value)
@@ -1368,7 +1371,7 @@ func (v Value) Set(x Value) {
 
 	if v.typecode.Kind() == Interface && x.typecode.Kind() != Interface {
 		// move the value of x back into the interface, if possible
-		if x.isIndirect() && x.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+		if x.isIndirect() && x.typecode.Size() <= inlineLimit(x.typecode) {
 			x.value = loadInlineValue(x.value, x.typecode)
 		}
 
@@ -1380,7 +1383,7 @@ func (v Value) Set(x Value) {
 	}
 
 	size := v.typecode.Size()
-	if size <= unsafe.Sizeof(uintptr(0)) && !x.isIndirect() {
+	if size <= inlineLimit(x.typecode) && !x.isIndirect() {
 		memcpy(v.value, x.inlineValuePointer(), size)
 	} else {
 		memcpy(v.value, x.value, size)
@@ -1669,7 +1672,7 @@ func convertOp(src Value, typ Type) (Value, bool) {
 			if src.typecode.elem() == rtype.elem() && rtype.Len() <= src.Len() {
 				size := rtype.Size()
 				var value unsafe.Pointer
-				if size <= unsafe.Sizeof(uintptr(0)) {
+				if size <= inlineLimit(rtype) {
 					value = loadInlineValue((*sliceHeader)(src.value).data, rtype)
 				} else {
 					value = alloc(size, rtype.gcLayout())
@@ -1771,7 +1774,7 @@ func cvtDirect(v Value, t *RawType) Value {
 	value := v.value
 	if v.isIndirect() {
 		size := v.typecode.Size()
-		if size <= unsafe.Sizeof(uintptr(0)) {
+		if size <= inlineLimit(t) {
 			value = loadInlineValue(value, t)
 		} else {
 			value = alloc(size, v.typecode.gcLayout())
@@ -1822,7 +1825,7 @@ func makeInt(flags valueFlags, bits uint64, t *RawType) Value {
 	}
 
 	ptr := unsafe.Pointer(&v.value)
-	if size > unsafe.Sizeof(uintptr(0)) {
+	if size > inlineLimit(t) {
 		ptr = alloc(size, gclayout.NoPtrs.AsPtr())
 		v.value = ptr
 	}
@@ -1849,7 +1852,7 @@ func makeFloat(flags valueFlags, f float64, t *RawType) Value {
 	}
 
 	ptr := unsafe.Pointer(&v.value)
-	if size > unsafe.Sizeof(uintptr(0)) {
+	if size > inlineLimit(t) {
 		ptr = alloc(size, gclayout.NoPtrs.AsPtr())
 		v.value = ptr
 	}
@@ -1868,7 +1871,12 @@ func makeFloat32(flags valueFlags, f float32, t *RawType) Value {
 		typecode: t,
 		flags:    flags,
 	}
-	*(*float32)(unsafe.Pointer(&v.value)) = float32(f)
+	ptr := unsafe.Pointer(&v.value)
+	if unsafe.Sizeof(f) > inlineLimit(t) {
+		ptr = alloc(unsafe.Sizeof(f), gclayout.NoPtrs.AsPtr())
+		v.value = ptr
+	}
+	*(*float32)(ptr) = float32(f)
 	return v
 }
 
@@ -1881,7 +1889,7 @@ func makeComplex(flags valueFlags, f complex128, t *RawType) Value {
 	}
 
 	ptr := unsafe.Pointer(&v.value)
-	if size > unsafe.Sizeof(uintptr(0)) {
+	if size > inlineLimit(t) {
 		ptr = alloc(size, gclayout.NoPtrs.AsPtr())
 		v.value = ptr
 	}
@@ -2020,7 +2028,7 @@ func init() {
 
 func Zero(typ Type) Value {
 	size := typ.Size()
-	if size <= unsafe.Sizeof(uintptr(0)) {
+	if size <= inlineLimit(typ.(*RawType)) {
 		return Value{
 			typecode: typ.(*RawType),
 			value:    nil,
@@ -2181,7 +2189,7 @@ func buflen(v Value) (unsafe.Pointer, uintptr) {
 		buf = hdr.data
 		length = hdr.len
 	case Array:
-		if v.isIndirect() || v.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+		if v.isIndirect() || v.typecode.Size() > inlineLimit(v.typecode) {
 			buf = v.value
 		} else {
 			buf = unsafe.Pointer(&v.value)
@@ -2338,7 +2346,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 	// make elem an interface if it needs to be converted
 	if !del && v.typecode.elem().Kind() == Interface && elem.typecode.Kind() != Interface {
 		val := elem.value
-		if elem.isIndirect() && elem.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+		if elem.isIndirect() && elem.typecode.Size() <= inlineLimit(elem.typecode) {
 			val = loadInlineValue(elem.value, elem.typecode)
 		}
 		intf := composeInterface(unsafe.Pointer(elem.typecode), val)
@@ -2353,7 +2361,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 			hashmapStringDelete(v.pointer(), *(*string)(key.value))
 		} else {
 			var elemptr unsafe.Pointer
-			if elem.isIndirect() || elem.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+			if elem.isIndirect() || elem.typecode.Size() > inlineLimit(elem.typecode) {
 				elemptr = elem.value
 			} else {
 				elemptr = unsafe.Pointer(&elem.value)
@@ -2363,7 +2371,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 
 	} else if vkey.isBinary() {
 		var keyptr unsafe.Pointer
-		if key.isIndirect() || key.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+		if key.isIndirect() || key.typecode.Size() > inlineLimit(key.typecode) {
 			keyptr = key.value
 		} else {
 			keyptr = unsafe.Pointer(&key.value)
@@ -2373,7 +2381,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 			hashmapBinaryDelete(v.pointer(), keyptr)
 		} else {
 			var elemptr unsafe.Pointer
-			if elem.isIndirect() || elem.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+			if elem.isIndirect() || elem.typecode.Size() > inlineLimit(elem.typecode) {
 				elemptr = elem.value
 			} else {
 				elemptr = unsafe.Pointer(&elem.value)
@@ -2388,7 +2396,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 			hashmapGenericDelete(v.pointer(), keyptr)
 		} else {
 			var elemptr unsafe.Pointer
-			if elem.isIndirect() || elem.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+			if elem.isIndirect() || elem.typecode.Size() > inlineLimit(elem.typecode) {
 				elemptr = elem.value
 			} else {
 				elemptr = unsafe.Pointer(&elem.value)
@@ -2643,7 +2651,7 @@ func (v Value) call(in []Value, callSlice bool) []Value {
 		result.typecode = typ.Out(i).(*RawType)
 		result.flags = valueFlagExported
 		size := result.typecode.Size()
-		if size <= unsafe.Sizeof(uintptr(0)) {
+		if size <= inlineLimit(result.typecode) {
 			resultPointers[i] = result.inlineValuePointer()
 		} else {
 			result.value = alloc(size, result.typecode.gcLayout())
@@ -2743,7 +2751,7 @@ func callMakeFunc(context unsafe.Pointer, argPointers, resultPointers []unsafe.P
 		typ := impl.typ.In(i).(*RawType)
 		size := typ.Size()
 		value := ptr
-		if size <= unsafe.Sizeof(uintptr(0)) {
+		if size <= inlineLimit(typ) {
 			value = loadInlineValue(ptr, typ)
 		} else if copyArgs {
 			value = alloc(size, typ.gcLayout())
@@ -3092,7 +3100,7 @@ func (v Value) recvCheck(method string) {
 
 func chanRecvValue(value Value) Value {
 	value.flags = valueFlagExported
-	if value.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+	if value.typecode.Size() <= inlineLimit(value.typecode) {
 		value.value = loadInlineValue(value.value, value.typecode)
 	}
 	return value
@@ -3119,13 +3127,13 @@ func (v *Value) inlineValuePointer() unsafe.Pointer {
 func chanSendValue(x *Value, elem *RawType, iface *interface{}) unsafe.Pointer {
 	if elem.Kind() == Interface && x.Kind() != Interface {
 		value := x.value
-		if x.isIndirect() && x.typecode.Size() <= unsafe.Sizeof(uintptr(0)) {
+		if x.isIndirect() && x.typecode.Size() <= inlineLimit(x.typecode) {
 			value = chanRecvValue(*x).value
 		}
 		*iface = composeInterface(unsafe.Pointer(x.typecode), value)
 		return unsafe.Pointer(iface)
 	}
-	if x.isIndirect() || x.typecode.Size() > unsafe.Sizeof(uintptr(0)) {
+	if x.isIndirect() || x.typecode.Size() > inlineLimit(x.typecode) {
 		return x.value
 	}
 	return x.inlineValuePointer()

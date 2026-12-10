@@ -267,6 +267,7 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 		Nobounds:           config.Options.Nobounds,
 		PanicStrategy:      config.PanicStrategy(),
 		PanicUnwind:        config.PanicUnwind(),
+		ReferenceCounting:  config.GC() == "rc",
 	}
 
 	// Load the target machine, which is the LLVM object that contains all
