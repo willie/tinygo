@@ -19,7 +19,7 @@ const (
 
 	NoPtrs      = Layout((0 << sizeShift) | (1 << 1) | 1)
 	Pointer     = Layout((1 << sizeShift) | ((unsafe.Sizeof(unsafe.Pointer(nil)) / ptrAlign) << 1) | 1)
-	PointerPair = Layout((3 << sizeShift) | ((2 * unsafe.Sizeof(unsafe.Pointer(nil)) / ptrAlign) << 1) | 1)
+	PointerPair = Layout(((1 | 1<<(unsafe.Sizeof(unsafe.Pointer(nil))/ptrAlign)) << sizeShift) | ((2 * unsafe.Sizeof(unsafe.Pointer(nil)) / ptrAlign) << 1) | 1)
 	String      = Layout((1 << sizeShift) | ((unsafe.Sizeof("") / ptrAlign) << 1) | 1)
 	Slice       = Layout((1 << sizeShift) | ((unsafe.Sizeof([]byte{}) / ptrAlign) << 1) | 1)
 
