@@ -207,6 +207,28 @@ func globalSlices() int {
 	return total
 }
 
+var revived [2]*node
+
+func fillRevived() {
+	revived[0] = &node{}
+	last := &node{}
+	runtime.SetFinalizer(last, func(*node) { revived[0] = &node{value: 5} })
+	revived[1] = last
+}
+
+// finalizerDuringClear has a finalizer store into memory that is being
+// cleared. The store must not be lost.
+func finalizerDuringClear() int {
+	fillRevived()
+	clear(revived[:])
+	value := 0
+	if revived[0] != nil {
+		value = revived[0].value
+	}
+	revived[0] = nil
+	return value
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -231,6 +253,7 @@ func main() {
 		{"integers", integers},
 		{"arrays", stackArrays},
 		{"globals", globalSlices},
+		{"finalizer", finalizerDuringClear},
 	} {
 		before := live()
 		result := c.run()

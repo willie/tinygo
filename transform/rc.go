@@ -302,6 +302,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 		}
 		p.before(inst)
 		p.call(p.clear, inst.Operand(0), p.size(size))
+		// What the clear overwrote is freed once the clear is done.
+		p.before(llvm.NextInstruction(inst))
+		p.call(p.drain)
 	}
 
 	for _, ret := range rets {

@@ -160,14 +160,19 @@ func rcClear(dst unsafe.Pointer, n uintptr) {
 // rcClearUnits sets the pointers in units words at dst to nil and releases
 // them. Unit i of dst is unit first+i of the layout.
 func rcClearUnits(dst unsafe.Pointer, units uintptr, layout gcLayout, first uintptr) {
+	// A finalizer may store into this memory, so nothing is freed until the
+	// rcDrain call that follows the clear.
+	freeing := rcFreeing
+	rcFreeing = true
 	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
 			slot := (*unsafe.Pointer)(unsafe.Add(dst, i*rcAlign))
 			old := *slot
-			*slot = nil // rcRelease may free an object that points back here
+			*slot = nil
 			rcRelease(old)
 		}
 	}
+	rcFreeing = freeing
 }
 
 // rcCopy accounts for a memmove or memcpy of n bytes that is about to happen.
@@ -239,6 +244,7 @@ func rcCopyUnits(dst, src unsafe.Pointer, units uintptr, layout gcLayout, first 
 func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
 	rcClearUnits(dst, n/rcAlign, parseGCLayout(layout), 0)
 	memzero(dst, n)
+	rcDrain()
 }
 
 // rcMemmove moves n bytes of elements with the given layout. Unlike rcCopy
