@@ -778,6 +778,23 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 	// Check whether we only need to create an object file.
 	// If so, we don't need to link anything and will be finished quickly.
 	outext := filepath.Ext(outpath)
+
+	// A C archive holds machine code, because the C linker that will read it
+	// cannot do LTO on our bitcode.
+	archive := config.BuildMode() == "c-archive"
+	if archive {
+		switch {
+		case config.GOOS() != "darwin":
+			return nil, errors.New("buildmode c-archive is only supported on darwin at the moment")
+		case config.Scheduler() != "none":
+			return nil, errors.New("buildmode c-archive requires -scheduler=none")
+		case config.GC() != "rc":
+			return nil, errors.New("buildmode c-archive requires -gc=rc")
+		case outext != ".a":
+			return nil, errors.New("buildmode c-archive requires an output file that ends in .a")
+		}
+	}
+
 	if outext == ".o" || outext == ".bc" || outext == ".ll" {
 		// Run jobs to produce the LLVM module.
 		err := runJobs(programJob, sema)
@@ -824,7 +841,16 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 		dependencies: []*compileJob{programJob},
 		result:       objfile,
 		run: func(*compileJob) error {
-			llvmBuf := llvm.WriteThinLTOBitcodeToMemoryBuffer(mod)
+			var llvmBuf llvm.MemoryBuffer
+			if archive {
+				var err error
+				llvmBuf, err = machine.EmitToMemoryBuffer(mod, llvm.ObjectFile)
+				if err != nil {
+					return err
+				}
+			} else {
+				llvmBuf = llvm.WriteThinLTOBitcodeToMemoryBuffer(mod)
+			}
 			err := os.WriteFile(objfile, llvmBuf.Bytes(), 0666)
 			llvmBuf.Dispose()
 			// Only the stack size analysis in the link job reads the module
@@ -891,11 +917,9 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 		job := &compileJob{
 			description: "compile extra file " + path,
 			run: func(job *compileJob) error {
-				var compileConfig *cFileCompileConfig
+				compileConfig := &cFileCompileConfig{native: archive}
 				if config.TrimPath() {
-					compileConfig = &cFileCompileConfig{
-						recordedPath: config.CSourcePath(filepath.Join("github.com/tinygo-org/tinygo", path)),
-					}
+					compileConfig.recordedPath = config.CSourcePath(filepath.Join("github.com/tinygo-org/tinygo", path))
 				}
 				result, err := compileAndCacheCFile(abspath, tmpdir, config.CFlags(false), compileConfig, config.Options.PrintCommands)
 				job.result = result
@@ -922,11 +946,9 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 					description: "compile CGo file " + abspath,
 					run: func(job *compileJob) error {
 						cflags := source.flags
-						var compileConfig *cFileCompileConfig
+						compileConfig := &cFileCompileConfig{native: archive}
 						if config.TrimPath() {
-							compileConfig = &cFileCompileConfig{
-								recordedPath: config.CSourcePath(pkg.RecordedPath(abspath)),
-							}
+							compileConfig.recordedPath = config.CSourcePath(pkg.RecordedPath(abspath))
 						}
 						result, err := compileAndCacheCFile(abspath, tmpdir, cflags, compileConfig, config.Options.PrintCommands)
 						job.result = result
@@ -936,6 +958,32 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 				linkerDependencies = append(linkerDependencies, job)
 			}
 		}
+	}
+
+	if archive {
+		// The C program links libc and what #cgo LDFLAGS lines name itself.
+		result.Executable = ""
+		result.Binary = filepath.Join(tmpdir, "main.a")
+		archiveJob := &compileJob{
+			description:  "create archive",
+			dependencies: append(linkerDependencies, embedFileObjects...),
+			run: func(job *compileJob) error {
+				var objs []string
+				for _, dependency := range job.dependencies {
+					objs = append(objs, dependency.result)
+				}
+				f, err := os.Create(result.Binary)
+				if err != nil {
+					return err
+				}
+				if err := makeArchive(f, objs); err != nil {
+					f.Close()
+					return err
+				}
+				return f.Close()
+			},
+		}
+		return result, runJobs(archiveJob, sema)
 	}
 
 	// Linker flags from CGo lines:
@@ -1445,6 +1493,22 @@ func linkPackageModule(linker llvm.Linker, mod, pkgMod llvm.Module) error {
 	return nil
 }
 
+// addConstructor makes fn run when the program or library is loaded.
+func addConstructor(mod llvm.Module, fn llvm.Value) {
+	ctx := mod.Context()
+	ptrType := fn.Type()
+	entryType := ctx.StructType([]llvm.Type{ctx.Int32Type(), ptrType, ptrType}, false)
+	entry := llvm.ConstNamedStruct(entryType, []llvm.Value{
+		llvm.ConstInt(ctx.Int32Type(), 65535, false), // default priority
+		fn,
+		llvm.ConstNull(ptrType),
+	})
+	ctors := llvm.AddGlobal(mod, llvm.ArrayType(entryType, 1), "llvm.global_ctors")
+	ctors.SetInitializer(llvm.ConstArray(entryType, []llvm.Value{entry}))
+	ctors.SetLinkage(llvm.AppendingLinkage)
+	fn.SetLinkage(llvm.InternalLinkage)
+}
+
 // optimizeProgram runs a series of optimizations and transformations that are
 // needed to convert a program to its final form. Some transformations are not
 // optional and must be run as the compiler expects them to run.
@@ -1452,6 +1516,9 @@ func optimizeProgram(mod llvm.Module, config *compileopts.Config) error {
 	if _, speedLevel, _ := config.OptLevel(); speedLevel == 0 && slices.Contains(config.BuildTags(), "esp32") && slices.Contains(config.BuildTags(), "machine.psram") {
 		// The ESP32 PSRAM start-up must run from IRAM, which needs the inliner.
 		return errors.New("ESP32 PSRAM targets need -opt=1 or higher")
+	}
+	if config.BuildMode() == "c-archive" {
+		addConstructor(mod, mod.NamedFunction("runtime.libraryInit"))
 	}
 	if err := transform.PrepareRuntimeStartup(mod); err != nil {
 		return err

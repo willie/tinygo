@@ -24,6 +24,7 @@ import (
 
 type cFileCompileConfig struct {
 	recordedPath string
+	native       bool // produce machine code instead of bitcode for LTO
 }
 
 // compileAndCacheCFile compiles a C, C++, or assembly file using a build cache.
@@ -74,8 +75,10 @@ func compileAndCacheCFile(abspath, tmpdir string, cflags []string, compileConfig
 
 	// Create cache key for the dependencies file.
 	recordedPath := ""
+	native := false
 	if compileConfig != nil {
 		recordedPath = compileConfig.recordedPath
+		native = compileConfig.native
 	}
 	buf, err := json.Marshal(struct {
 		Path         string
@@ -83,12 +86,14 @@ func compileAndCacheCFile(abspath, tmpdir string, cflags []string, compileConfig
 		Flags        []string
 		RecordedPath string
 		LLVMVersion  string
+		Native       bool `json:",omitempty"`
 	}{
 		Path:         abspath,
 		Hash:         fileHash,
 		Flags:        cflags,
 		RecordedPath: recordedPath,
 		LLVMVersion:  llvm.Version,
+		Native:       native,
 	})
 	if err != nil {
 		panic(err) // shouldn't happen
@@ -134,12 +139,15 @@ func compileAndCacheCFile(abspath, tmpdir string, cflags []string, compileConfig
 		return "", err
 	}
 	depTmpFile.Close()
-	flags := append([]string{}, cflags...)                                                 // copy cflags
-	flags = append(flags, "-MD", "-MV", "-MTdeps", "-MF", depTmpFile.Name(), "-flto=thin") // autogenerate dependencies
+	flags := append([]string{}, cflags...)                                   // copy cflags
+	flags = append(flags, "-MD", "-MV", "-MTdeps", "-MF", depTmpFile.Name()) // autogenerate dependencies
+	if !native {
+		flags = append(flags, "-flto=thin")
+	}
 	// Match cmd/go/internal/work/exec.go's ccompile directory in both modes.
 	workingDir := filepath.Dir(abspath)
 	flags = append(flags, "-working-directory="+workingDir)
-	if compileConfig != nil {
+	if recordedPath != "" {
 		seed := sha512.Sum512_224([]byte(compileConfig.recordedPath))
 		flags = append(flags,
 			"-fdebug-compilation-dir="+path.Dir(compileConfig.recordedPath),

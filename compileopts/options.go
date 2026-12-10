@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	validBuildModeOptions     = []string{"default", "c-shared", "wasi-legacy"}
+	validBuildModeOptions     = []string{"default", "c-archive", "c-shared", "wasi-legacy"}
 	validLibcOptions          = []string{"musl", "glibc"}
 	validGCOptions            = []string{"none", "leaking", "conservative", "custom", "precise", "boehm", "rc"}
 	validSchedulerOptions     = []string{"none", "tasks", "asyncify", "threads", "cores"}

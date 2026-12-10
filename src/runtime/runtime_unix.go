@@ -101,6 +101,19 @@ func main(argc int32, argv *unsafe.Pointer) int {
 	return 0
 }
 
+// libraryInit starts the runtime of a C archive. It is a constructor, so it
+// runs before the main function of the C program.
+func libraryInit(argc int32, argv *unsafe.Pointer) {
+	if needsStaticHeap {
+		allocateHeap()
+	}
+	main_argc = argc
+	main_argv = argv
+	initRand()
+	initHeap()
+	initAll()
+}
+
 var (
 	main_argc int32
 	main_argv *unsafe.Pointer

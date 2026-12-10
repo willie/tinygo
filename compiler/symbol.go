@@ -406,6 +406,17 @@ func (c *context) getFunctionInfo(f *ssa.Function) *functionInfo {
 	// Check for //go: pragmas, which may change the link name (among others).
 	c.parsePragmas(info, f)
 
+	// A C archive is started by a constructor, the C program has the main function.
+	if c.BuildMode == "c-archive" {
+		switch f.RelString(nil) {
+		case "runtime.main":
+			info.linkName = "runtime.main"
+			info.flags &^= funcExported
+		case "runtime.libraryInit":
+			info.flags |= funcExported
+		}
+	}
+
 	c.functionInfos[f] = info
 	return info
 }

@@ -1,0 +1,4 @@
+Go is initialized with 1 argument
+C holds 42
+freed 42
+C released it
