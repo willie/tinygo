@@ -2116,6 +2116,11 @@ func (b *builder) createIndirectStorage(typ llvm.Type, name string) llvm.Value {
 
 func (b *builder) copyIndirectAggregate(dst, src llvm.Value, typ llvm.Type) {
 	size := llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(typ), false)
+	if b.ReferenceCounting && typeHasPointers(typ) {
+		layout := b.createObjectLayout(typ, token.NoPos)
+		b.createRuntimeCall("rcMemmove", []llvm.Value{dst, src, size, layout}, "")
+		return
+	}
 	b.createMemCopy("memcpy", dst, src, size)
 }
 
@@ -2157,11 +2162,17 @@ func (b *builder) getValueField(value ssa.Value, index int, resultType types.Typ
 }
 
 func (b *builder) zeroIndirectStorage(ptr llvm.Value, typ llvm.Type) {
+	size := llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(typ), false)
+	if b.ReferenceCounting && typeHasPointers(typ) {
+		layout := b.createObjectLayout(typ, token.NoPos)
+		b.createRuntimeCall("rcMemzero", []llvm.Value{ptr, size, layout}, "")
+		return
+	}
 	memset := b.getMemsetFunc()
 	b.createCall(memset.GlobalValueType(), memset, []llvm.Value{
 		ptr,
 		llvm.ConstInt(b.i8, 0, false),
-		llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(typ), false),
+		size,
 		b.i1False,
 	}, "")
 }
@@ -2344,16 +2355,22 @@ func (b *builder) createBuiltin(argTypes []types.Type, argValues []llvm.Value, c
 		// Fetch the pointers.
 		dstBuf := b.CreateExtractValue(dst, 0, "copy.dstPtr")
 		srcBuf := b.CreateExtractValue(src, 0, "copy.srcPtr")
-		// Create a memcpy.
-		call := b.createMemCopy("memmove", dstBuf, srcBuf, size)
-		align := b.targetData.ABITypeAlignment(elemType)
-		if align > 1 {
-			// Apply the type's alignment to the arguments.
-			// LLVM sometimes turns constant-length moves into loads and stores.
-			// It may use this alignment for the created loads and stores.
-			alignAttr := b.ctx.CreateEnumAttribute(llvm.AttributeKindID("align"), uint64(align))
-			call.AddCallSiteAttribute(1, alignAttr)
-			call.AddCallSiteAttribute(2, alignAttr)
+		if b.ReferenceCounting && typeHasPointers(elemType) {
+			// The slices may be outside the heap, where the runtime has no layout.
+			layout := b.createObjectLayout(elemType, pos)
+			b.createRuntimeCall("rcMemmove", []llvm.Value{dstBuf, srcBuf, size, layout}, "")
+		} else {
+			// Create a memcpy.
+			call := b.createMemCopy("memmove", dstBuf, srcBuf, size)
+			align := b.targetData.ABITypeAlignment(elemType)
+			if align > 1 {
+				// Apply the type's alignment to the arguments.
+				// LLVM sometimes turns constant-length moves into loads and stores.
+				// It may use this alignment for the created loads and stores.
+				alignAttr := b.ctx.CreateEnumAttribute(llvm.AttributeKindID("align"), uint64(align))
+				call.AddCallSiteAttribute(1, alignAttr)
+				call.AddCallSiteAttribute(2, alignAttr)
+			}
 		}
 		// Extend and return the copied length.
 		if b.targetData.TypeAllocSize(minLen.Type()) < b.targetData.TypeAllocSize(b.intType) {
@@ -2610,6 +2627,13 @@ func (b *builder) createSliceClear(value llvm.Value, elemType types.Type) {
 	// The length (in bytes) to be cleared.
 	llvmLen := b.CreateExtractValue(value, 1, "len")
 	llvmLen = b.CreateMul(llvmLen, llvm.ConstInt(llvmLen.Type(), elementSize, false), "")
+
+	if b.ReferenceCounting && typeHasPointers(elementType) {
+		// The slice may be outside the heap, where the runtime has no layout.
+		layout := b.createObjectLayout(elementType, token.NoPos)
+		b.createRuntimeCall("rcMemzero", []llvm.Value{llvmBuf, llvmLen, layout}, "")
+		return
+	}
 
 	// Do the clear operation using the LLVM memset builtin.
 	// This is also correct for nil slices: in those cases, len will be

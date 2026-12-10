@@ -16,7 +16,13 @@ func sliceAppend(srcBuf, elemsBuf unsafe.Pointer, srcLen, srcCap, elemsLen, elem
 		srcBuf, _, srcCap = sliceGrow(srcBuf, srcLen, srcCap, newLen, elemSize, layout)
 
 		// Append the new elements in-place.
-		memmove(unsafe.Add(srcBuf, srcLen*elemSize), elemsBuf, elemsLen*elemSize)
+		dst := unsafe.Add(srcBuf, srcLen*elemSize)
+		if rcEnabled {
+			// The spare capacity may be outside the heap and hold old pointers.
+			rcMemmove(dst, elemsBuf, elemsLen*elemSize, layout)
+		} else {
+			memmove(dst, elemsBuf, elemsLen*elemSize)
+		}
 	}
 
 	return srcBuf, newLen, srcCap

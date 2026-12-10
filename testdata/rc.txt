@@ -8,3 +8,4 @@ results 3 left behind 0
 swap 7 left behind 0
 integers 1 left behind 0
 arrays 10 left behind 0
+globals 7 left behind 0

@@ -154,8 +154,13 @@ func rcClear(dst unsafe.Pointer, n uintptr) {
 	if !ok || layout.pointerFree() || offset%rcAlign != 0 {
 		return
 	}
-	first := offset / rcAlign
-	for i := uintptr(0); i < n/rcAlign; i++ {
+	rcClearUnits(dst, n/rcAlign, layout, offset/rcAlign)
+}
+
+// rcClearUnits sets the pointers in units words at dst to nil and releases
+// them. Unit i of dst is unit first+i of the layout.
+func rcClearUnits(dst unsafe.Pointer, units uintptr, layout gcLayout, first uintptr) {
+	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
 			slot := (*unsafe.Pointer)(unsafe.Add(dst, i*rcAlign))
 			old := *slot
@@ -202,7 +207,12 @@ func rcCopy(dst, src unsafe.Pointer, n uintptr) {
 	if offset%rcAlign != 0 {
 		return
 	}
-	first := offset / rcAlign
+	rcCopyUnits(dst, src, units, layout, offset/rcAlign, release)
+}
+
+// rcCopyUnits retains the pointers in units words at src and, if release is
+// set, releases the ones at dst. Unit i is unit first+i of the layout.
+func rcCopyUnits(dst, src unsafe.Pointer, units uintptr, layout gcLayout, first uintptr, release bool) {
 	// Retain everything before releasing anything. The ranges may overlap.
 	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
@@ -222,6 +232,26 @@ func rcCopy(dst, src unsafe.Pointer, n uintptr) {
 		}
 	}
 	rcFreeing = freeing
+}
+
+// rcMemzero clears n bytes of elements with the given layout. Unlike rcClear
+// it releases their pointers wherever dst is, also outside the heap.
+func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
+	rcClearUnits(dst, n/rcAlign, parseGCLayout(layout), 0)
+	memzero(dst, n)
+}
+
+// rcMemmove moves n bytes of elements with the given layout. Unlike rcCopy
+// it counts their pointers wherever dst and src are, also outside the heap.
+func rcMemmove(dst, src unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
+	switch l := parseGCLayout(layout); {
+	case !l.known():
+		rcCopy(dst, src, n)
+	case !l.pointerFree() && dst != src:
+		rcCopyUnits(dst, src, n/rcAlign, l, 0, true)
+	}
+	memmove(dst, src, n)
+	rcDrain()
 }
 
 // rcRetainC and rcReleaseC let C code keep a pointer to a Go object after the

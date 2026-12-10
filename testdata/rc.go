@@ -178,6 +178,35 @@ func stackArrays() int {
 	return fillStack(4)
 }
 
+var taggedGlobal, taggedSource [4]tagged
+
+func fillGlobal() {
+	for i := range taggedGlobal {
+		taggedGlobal[i] = tagged{&node{value: i}, i}
+	}
+}
+
+var bigGlobal [100]*node
+
+// globalSlices overwrites pointers in global arrays, which are outside the
+// heap, with the clear, copy and append builtins and a whole array store.
+func globalSlices() int {
+	fillGlobal()
+	clear(taggedGlobal[:])
+	fillGlobal()
+	copy(taggedGlobal[:], taggedSource[:])
+	fillGlobal()
+	appended := append(taggedGlobal[:0], taggedSource[:]...)
+	fillGlobal()
+	copy(taggedSource[:], taggedGlobal[:])
+	clear(taggedGlobal[:])
+	total := taggedSource[3].n.value + len(appended)
+	clear(taggedSource[:])
+	bigGlobal[0] = &node{}
+	bigGlobal = [100]*node{}
+	return total
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -201,6 +230,7 @@ func main() {
 		{"swap", swap},
 		{"integers", integers},
 		{"arrays", stackArrays},
+		{"globals", globalSlices},
 	} {
 		before := live()
 		result := c.run()

@@ -11,3 +11,7 @@ func rcSetFinalizer(obj, finalizer interface{}) {}
 func rcAddCleanup(obj unsafe.Pointer, fn func()) *cleanupEntry { return nil }
 
 func rcStopCleanup(entry *cleanupEntry, fn func()) {}
+
+func rcMemmove(dst, src unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
+	memmove(dst, src, n)
+}
