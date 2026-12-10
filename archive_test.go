@@ -43,7 +43,7 @@ func TestCArchive(t *testing.T) {
 				t.Fatal(err)
 			}
 			program := filepath.Join(dir, "main")
-			if out, err := exec.Command(cc, "-o", program, "testdata/c-archive/c/main.c", archive).CombinedOutput(); err != nil {
+			if out, err := exec.Command(cc, "-O2", "-Wall", "-Werror", "-I", dir, "-o", program, "testdata/c-archive/c/main.c", archive).CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			got, err := exec.Command(program).CombinedOutput()

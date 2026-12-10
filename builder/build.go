@@ -980,7 +980,12 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 					f.Close()
 					return err
 				}
-				return f.Close()
+				if err := f.Close(); err != nil {
+					return err
+				}
+				// Like the go command, put a header next to the archive.
+				header := strings.TrimSuffix(outpath, ".a") + ".h"
+				return os.WriteFile(header, cHeader(lprogram.MainPkg()), 0666)
 			},
 		}
 		return result, runJobs(archiveJob, sema)

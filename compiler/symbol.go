@@ -113,6 +113,7 @@ func (c *context) getFunction(fn *ssa.Function) (llvm.Type, llvm.Value) {
 	retType := abi.resultType
 
 	var paramInfos []paramInfo
+	extensions := map[int]llvm.Attribute{} // by attribute index, 0 is the result
 	if abi.indirectResult {
 		paramInfos = append(paramInfos, paramInfo{
 			llvmType: c.dataPtrType,
@@ -131,6 +132,14 @@ func (c *context) getFunction(fn *ssa.Function) (llvm.Type, llvm.Value) {
 			})
 		} else {
 			paramInfos = append(paramInfos, c.expandDirectFormalParamType(abi.params[i].llvmType, param.Name(), param.Type())...)
+			if attr, ok := c.extension(param.Type()); ok {
+				extensions[len(paramInfos)] = attr
+			}
+		}
+	}
+	if results := fn.Signature.Results(); results.Len() == 1 {
+		if attr, ok := c.extension(results.At(0).Type()); ok {
+			extensions[0] = attr
 		}
 	}
 
@@ -326,12 +335,35 @@ func (c *context) getFunction(fn *ssa.Function) (llvm.Type, llvm.Value) {
 				llvmFn.AddAttributeAtIndex(i+1, c.nocapture)
 			}
 		}
+		// C on darwin expects small integers widened to 32 bits.
+		for i, attr := range extensions {
+			llvmFn.AddAttributeAtIndex(i, attr)
+		}
 	}
 
 	// Build the function if needed.
 	c.maybeCreateSyntheticFunction(fn, llvmFn)
 
 	return fnType, llvmFn
+}
+
+// extension returns the attribute that widens a value of type t the way C
+// does on darwin when it is passed to or returned from a function, if any.
+func (c *context) extension(t types.Type) (llvm.Attribute, bool) {
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok || c.GOOS != "darwin" {
+		return llvm.Attribute{}, false
+	}
+	name := ""
+	switch basic.Kind() {
+	case types.Int8, types.Int16:
+		name = "signext"
+	case types.Bool, types.Uint8, types.Uint16:
+		name = "zeroext"
+	default:
+		return llvm.Attribute{}, false
+	}
+	return c.ctx.CreateEnumAttribute(llvm.AttributeKindID(name), 0), true
 }
 
 // If this is a synthetic function (such as a generic function or a wrapper),

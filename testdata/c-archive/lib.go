@@ -2,6 +2,9 @@ package main
 
 // A Go library for the C program in the c directory.
 
+/*
+typedef struct { int x, y; } point;
+*/
 import "C"
 
 import (
@@ -36,5 +39,27 @@ func makeBox(value C.int) unsafe.Pointer {
 func boxValue(p unsafe.Pointer) C.int {
 	return C.int((*box)(p).value)
 }
+
+// narrow returns a small integer, which C expects to be sign extended.
+//
+//export narrow
+func narrow(value C.int) int8 {
+	return int8(value)
+}
+
+// widen passes a small integer to C, which expects the same.
+//
+//export widen8
+func widen8(value C.int) C.int {
+	return C.int(widen(int(value)))
+}
+
+// C gets no declaration of these, their types work differently in C.
+//
+//export name
+func name() string { return "box" }
+
+//export origin
+func origin() C.point { return C.point{} }
 
 func main() {}

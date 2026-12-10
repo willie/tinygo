@@ -1,9 +1,6 @@
 #include <stdio.h>
 
-void hello(void);
-void *makeBox(int value);
-int boxValue(void *box);
-void tinygo_release(void *p);
+#include "libgo.h"
 
 int main(void) {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -12,5 +9,7 @@ int main(void) {
 	printf("C holds %d\n", boxValue(box));
 	tinygo_release(box);
 	printf("C released it\n");
+	printf("narrow %d\n", narrow(0x1ff));
+	printf("widen %d\n", widen8(0x1ff));
 	return 0;
 }
