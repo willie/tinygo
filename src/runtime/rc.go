@@ -29,7 +29,8 @@ func rcObject(addr uintptr) (*objHeader, gcBlock) {
 		return nil, 0
 	}
 	head := blockFromAddr(addr).findHead()
-	if head.state() == blockStateFree {
+	// Memory from allocManual is in the mark state. It lives until free.
+	if state := head.state(); state == blockStateFree || state == blockStateMark {
 		return nil, 0
 	}
 	return (*objHeader)(unsafe.Add(head.pointer(), bytesPerBlock-unsafe.Sizeof(objHeader{}))), head
@@ -65,6 +66,12 @@ func rcRelease(p unsafe.Pointer) {
 	}
 	h.next = uintptr(unsafe.Pointer(rcDead))
 	rcDead = h
+	rcDrain()
+}
+
+// rcDrain frees the objects on the rcDead list, after running their
+// finalizers and cleanups.
+func rcDrain() {
 	if rcFreeing {
 		return // the loop below is already running further up the stack
 	}
@@ -72,6 +79,9 @@ func rcRelease(p unsafe.Pointer) {
 	for rcDead != nil {
 		h := rcDead
 		rcDead = (*objHeader)(unsafe.Pointer(h.next))
+		if (finalizers != nil || cleanups != nil) && rcFinalize(h) {
+			continue
+		}
 		rcFree(h)
 	}
 	rcFreeing = false
@@ -202,9 +212,128 @@ func rcCopy(dst, src unsafe.Pointer, n uintptr) {
 	if !release {
 		return
 	}
+	// The copy has not happened yet, so nothing is freed until the rcDrain
+	// call that follows it.
+	freeing := rcFreeing
+	rcFreeing = true
 	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
 			rcRelease(*(*unsafe.Pointer)(unsafe.Add(dst, i*rcAlign)))
 		}
 	}
+	rcFreeing = freeing
+}
+
+// rcRetainC and rcReleaseC let C code keep a pointer to a Go object after the
+// call that passed it returns.
+//
+//export tinygo_retain
+func rcRetainC(p unsafe.Pointer) { rcRetain(p) }
+
+//export tinygo_release
+func rcReleaseC(p unsafe.Pointer) { rcRelease(p) }
+
+// rcRegisterFinalizer sets or with a nil fn removes the finalizer of an
+// object. It runs when the last reference to the object goes.
+func rcRegisterFinalizer(obj unsafe.Pointer, fn interface{}) {
+	h, head := rcObject(uintptr(obj))
+	if h == nil {
+		return
+	}
+	for prev := &finalizers; *prev != nil; prev = &(*prev).next {
+		n := *prev
+		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead() == head {
+			// Freeing the entry releases the pointers in it.
+			*prev = n.next
+			n.next = nil
+			rcRelease(unsafe.Pointer(n))
+			break
+		}
+	}
+	if fn == nil {
+		return
+	}
+	rcRetain((*_interface)(unsafe.Pointer(&fn)).value)
+	finalizers = &finalizerEntry{next: finalizers, obj: encodeFinalizerPtr(uintptr(obj)), fn: fn}
+	rcMarkFinalizable(head)
+}
+
+// rcAddCleanup implements AddCleanup. The cleanup runs when the object is freed.
+func rcAddCleanup(obj unsafe.Pointer, fn func()) *cleanupEntry {
+	h, head := rcObject(uintptr(obj))
+	if h == nil {
+		return nil
+	}
+	rcRetain(rcFuncContext(fn))
+	entry := &cleanupEntry{next: cleanups, obj: encodeFinalizerPtr(uintptr(obj)), fn: fn, listed: true}
+	if cleanups != nil {
+		cleanups.prev = entry
+	}
+	cleanups = entry
+	numCleanups++
+	rcMarkFinalizable(head)
+	return entry
+}
+
+// rcStopCleanup drops the references of a cleanup that left the list. The
+// list held one to the entry and the entry one to the closure of fn.
+func rcStopCleanup(entry *cleanupEntry, fn func()) {
+	rcRelease(rcFuncContext(fn))
+	rcRelease(unsafe.Pointer(entry))
+}
+
+// rcFuncContext returns the closure context of a function value, which is
+// its first word.
+func rcFuncContext(fn func()) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&fn))
+}
+
+// rcMarkFinalizable sets the bit that makes rcRelease look for the finalizer
+// and cleanups of the object.
+func rcMarkFinalizable(head gcBlock) {
+	if n := finalizerBitsShortfall(); n != 0 {
+		old := unsafe.Pointer(unsafe.SliceData(finalizerBits))
+		adoptFinalizerBits(make([]byte, n))
+		rcRelease(old)
+	}
+	finalizerBitSet(head.address())
+}
+
+// rcFinalize runs the finalizer or else the cleanups of an object that has no
+// references left. It reports whether a finalizer ran.
+func rcFinalize(h *objHeader) bool {
+	head := blockFromAddr(uintptr(unsafe.Pointer(h)))
+	if !finalizerBitGet(head.address()) {
+		return false
+	}
+	for prev := &finalizers; *prev != nil; prev = &(*prev).next {
+		n := *prev
+		obj := decodeFinalizerPtr(n.obj)
+		if blockFromAddr(obj).findHead() != head {
+			continue
+		}
+		// The finalizer may keep the object, so it is alive during the call.
+		*prev = n.next
+		n.next = nil
+		h.next = 0
+		callFinalizer(unsafe.Pointer(obj), n.fn)
+		rcRelease(unsafe.Pointer(n))
+		rcRelease(unsafe.Pointer(obj))
+		return true
+	}
+	finalizerBitClear(head.address())
+	for n := cleanups; n != nil; {
+		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead() != head {
+			n = n.next
+			continue
+		}
+		// The cleanup may add or stop cleanups, so start over after it.
+		fn := n.fn
+		rcRetain(rcFuncContext(fn))
+		stopCleanup(n)
+		fn()
+		rcRelease(rcFuncContext(fn))
+		n = cleanups
+	}
+	return false
 }

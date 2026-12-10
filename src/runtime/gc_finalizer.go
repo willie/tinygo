@@ -340,6 +340,9 @@ func assertCleanupTable() {
 }
 
 func registerCleanup(ptr unsafe.Pointer, fn func()) Cleanup {
+	if rcEnabled {
+		return Cleanup{entry: rcAddCleanup(ptr, fn)}
+	}
 	addr := uintptr(ptr)
 	entry := &cleanupEntry{
 		obj: encodeFinalizerPtr(addr),
@@ -370,7 +373,8 @@ func registerCleanup(ptr unsafe.Pointer, fn func()) Cleanup {
 
 func stopCleanup(entry *cleanupEntry) {
 	gcLock.Lock()
-	if entry.listed {
+	listed := entry.listed
+	if listed {
 		if entry.prev != nil {
 			entry.prev.next = entry.next
 		} else {
@@ -387,8 +391,12 @@ func stopCleanup(entry *cleanupEntry) {
 			finalizersSinceGC--
 		}
 	}
+	fn := entry.fn
 	entry.fn = nil
 	gcLock.Unlock()
+	if rcEnabled && listed {
+		rcStopCleanup(entry, fn)
+	}
 }
 
 func scanCleanups() {

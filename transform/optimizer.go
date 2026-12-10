@@ -87,9 +87,11 @@ func Optimize(mod llvm.Module, config *compileopts.Config) []error {
 	}
 
 	if config.GC() == "rc" {
-		// Count references on the IR as the compiler produced it: once LLVM
-		// has rewritten pointer loads and stores, they can no longer all be
-		// recognized.
+		// Goroutine start does not pass on references yet.
+		if config.Scheduler() != "none" {
+			return []error{errors.New("-gc=rc requires -scheduler=none")}
+		}
+		// Count references before LLVM rewrites pointer loads and stores.
 		if errs := InsertReferenceCounts(mod); len(errs) != 0 {
 			return errs
 		}

@@ -2,4 +2,12 @@
 
 package runtime
 
+import "unsafe"
+
 const rcEnabled = false
+
+func rcSetFinalizer(obj, finalizer interface{}) {}
+
+func rcAddCleanup(obj unsafe.Pointer, fn func()) *cleanupEntry { return nil }
+
+func rcStopCleanup(entry *cleanupEntry, fn func()) {}

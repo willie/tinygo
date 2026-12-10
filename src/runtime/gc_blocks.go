@@ -1147,7 +1147,8 @@ var count4LUT = [16]uint8{
 
 func SetFinalizer(obj interface{}, finalizer interface{}) {
 	if rcEnabled {
-		return // finalizers are run by the tracing collector, which never runs
+		rcSetFinalizer(obj, finalizer)
+		return
 	}
 	// Validate the arguments up front, like the standard library does, so misuse
 	// fails fast at registration instead of corrupting state when the finalizer

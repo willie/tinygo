@@ -497,6 +497,7 @@ func TestBuild(t *testing.T) {
 				opts.Scheduler = "none"
 				opts.Tags = []string{"rcdebug"}
 				runTestWithConfig("rc.go", t, opts, nil, nil)
+				runTestWithConfig("rc-cgo/", t, opts, nil, nil)
 			})
 		}
 

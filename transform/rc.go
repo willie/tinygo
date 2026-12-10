@@ -13,7 +13,7 @@ import (
 )
 
 // rcFunctions are the runtime functions this pass inserts calls to.
-var rcFunctions = []string{"runtime.rcRetain", "runtime.rcRelease", "runtime.rcCopy", "runtime.rcClear"}
+var rcFunctions = []string{"runtime.rcRetain", "runtime.rcRelease", "runtime.rcCopy", "runtime.rcClear", "runtime.rcDrain"}
 
 // rcWrappers are runtime functions that only call llvm.memcpy, llvm.memmove
 // or llvm.memset. Calls to them are counted, so their bodies are not.
@@ -36,9 +36,9 @@ type rcPass struct {
 	ptrType     llvm.Type
 	uintptrType llvm.Type
 
-	retain, release, copy, clear llvm.Value
-	owned                        map[llvm.Value]bool // allocators, which return an owned reference
-	skip                         map[llvm.Value]bool // functions that are not instrumented
+	retain, release, copy, clear, drain llvm.Value
+	owned                               map[llvm.Value]bool // allocators, which return an owned reference
+	skip                                map[llvm.Value]bool // functions that are not instrumented
 
 	// Per function.
 	fn         llvm.Value
@@ -58,6 +58,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 		release:    mod.NamedFunction("runtime.rcRelease"),
 		copy:       mod.NamedFunction("runtime.rcCopy"),
 		clear:      mod.NamedFunction("runtime.rcClear"),
+		drain:      mod.NamedFunction("runtime.rcDrain"),
 		owned:      map[llvm.Value]bool{},
 	}
 	defer p.builder.Dispose()
@@ -65,20 +66,24 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 	p.ptrType = llvm.PointerType(p.ctx.Int8Type(), 0)
 	p.uintptrType = p.ctx.IntType(p.targetData.PointerSize() * 8)
 	alloc := mod.NamedFunction("runtime.alloc")
-	for _, fn := range []llvm.Value{p.retain, p.release, p.copy, p.clear, alloc} {
+	for _, fn := range []llvm.Value{p.retain, p.release, p.copy, p.clear, p.drain, alloc} {
 		if fn.IsNil() || fn.IsDeclaration() {
 			return []error{fmt.Errorf("-gc=rc: the runtime does not define the reference counting functions")}
 		}
 	}
 	p.owned[alloc] = true
-	if fn := mod.NamedFunction("runtime.allocManual"); !fn.IsNil() {
-		p.owned[fn] = true
-	}
-	p.skip = p.uninstrumented(p.retain, p.release, p.copy, p.clear, alloc)
+	p.skip = p.uninstrumented()
 
 	var functions []llvm.Value
+	noCapture := llvm.AttributeKindID(llvmutil.NoCaptureAttrName())
 	for fn := range llvmutil.Functions(mod) {
-		if !fn.IsDeclaration() && !p.skip[fn] {
+		switch {
+		case fn.IsDeclaration():
+			// A C function may retain a pointer and keep it.
+			for i := 1; i <= fn.ParamsCount(); i++ {
+				fn.RemoveEnumAttributeAtIndex(i, noCapture)
+			}
+		case !p.skip[fn]:
 			functions = append(functions, fn)
 		}
 	}
@@ -101,42 +106,17 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 // rcStaleAttributes are attributes inferred before this pass that the calls
 // it inserts can make false.
 var rcStaleAttributes = []string{
-	"memory", "readnone", "readonly", "writeonly", "captures", "nofree",
+	"memory", "readnone", "readonly", "writeonly", llvmutil.NoCaptureAttrName(), "nofree",
 	"nosync", "norecurse", "willreturn", "mustprogress", "speculatable",
 }
 
 // uninstrumented returns the memory manager, which the compiler has marked,
-// and everything the roots call. Counting inside those would recurse.
-func (p *rcPass) uninstrumented(roots ...llvm.Value) map[llvm.Value]bool {
+// and the wrappers around the memory intrinsics.
+func (p *rcPass) uninstrumented() map[llvm.Value]bool {
 	skip := map[llvm.Value]bool{}
 	for fn := range llvmutil.Functions(p.mod) {
-		if !fn.GetStringAttributeAtIndex(-1, "tinygo-norc").IsNil() {
+		if !fn.GetStringAttributeAtIndex(-1, "tinygo-norc").IsNil() || slices.Contains(rcWrappers, fn.Name()) {
 			skip[fn] = true
-		}
-	}
-	for _, name := range rcWrappers {
-		if fn := p.mod.NamedFunction(name); !fn.IsNil() {
-			skip[fn] = true
-		}
-	}
-	visited := map[llvm.Value]bool{}
-	for len(roots) != 0 {
-		fn := roots[len(roots)-1]
-		roots = roots[:len(roots)-1]
-		if visited[fn] {
-			continue
-		}
-		visited[fn] = true
-		skip[fn] = true
-		for bb := range llvmutil.BasicBlocks(fn) {
-			for inst := range llvmutil.Instructions(bb) {
-				if inst.IsACallInst().IsNil() {
-					continue
-				}
-				if callee := inst.CalledValue().IsAFunction(); !callee.IsNil() && !callee.IsDeclaration() {
-					roots = append(roots, callee)
-				}
-			}
 		}
 	}
 	return skip
@@ -184,9 +164,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 				case strings.HasPrefix(name, "llvm.lifetime."):
 					lifetimes = append(lifetimes, inst)
 				case strings.HasPrefix(name, "llvm.memcpy."), strings.HasPrefix(name, "llvm.memmove."),
-					name == "runtime.memcpy", name == "runtime.memmove":
+					name == rcWrappers[0], name == rcWrappers[1]:
 					copies = append(copies, inst)
-				case strings.HasPrefix(name, "llvm.memset."), name == "runtime.memzero":
+				case strings.HasPrefix(name, "llvm.memset."), name == rcWrappers[2]:
 					clears = append(clears, inst)
 				case strings.HasPrefix(name, "llvm."):
 					// Other intrinsics do not produce heap pointers.
@@ -300,6 +280,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 	for _, inst := range copies {
 		p.before(inst)
 		p.call(p.copy, inst.Operand(0), inst.Operand(1), p.size(inst.Operand(2)))
+		// What the copy overwrote is freed once the copy is done.
+		p.before(llvm.NextInstruction(inst))
+		p.call(p.drain)
 	}
 	for _, inst := range clears {
 		// The size is the last argument before the flags or the context.
