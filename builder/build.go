@@ -995,6 +995,12 @@ func Build(pkgName, outpath, tmpdir string, config *compileopts.Config) (*BuildR
 	//     #cgo LDFLAGS: foo
 	if len(lprogram.LDFlags) > 0 {
 		ldflags = append(ldflags, lprogram.LDFlags...)
+		if sdk := darwinSDK(); sdk != "" && config.GOOS() == "darwin" {
+			// Libraries and frameworks other than libSystem come from the SDK.
+			ldflags = append(ldflags,
+				"-L"+filepath.Join(sdk, "usr/lib"),
+				"-F"+filepath.Join(sdk, "System/Library/Frameworks"))
+		}
 	}
 
 	// Add libc dependencies, if they exist.
@@ -1496,6 +1502,18 @@ func linkPackageModule(linker llvm.Linker, mod, pkgMod llvm.Module) error {
 		attrs.Apply(fn)
 	}
 	return nil
+}
+
+// darwinSDK returns the directory of the macOS SDK, if one is installed.
+func darwinSDK() string {
+	if sdk := os.Getenv("SDKROOT"); sdk != "" {
+		return sdk
+	}
+	out, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // addConstructor makes fn run when the program or library is loaded.
