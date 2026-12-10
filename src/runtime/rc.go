@@ -64,9 +64,22 @@ func rcRelease(p unsafe.Pointer) {
 		h.next--
 		return
 	}
+	if weakHandles != nil {
+		rcDying(h)
+	}
 	h.next = uintptr(unsafe.Pointer(rcDead))
 	rcDead = h
 	rcDrain()
+}
+
+// rcDying clears the weak pointers to an object whose count reached zero.
+// Making a weak pointer marks the object as finalizable.
+//
+//go:noinline
+func rcDying(h *objHeader) {
+	if head := blockFromAddr(uintptr(unsafe.Pointer(h))); finalizerBitGet(head.address()) {
+		rcClearWeak(head.findStart().address())
+	}
 }
 
 // rcDrain frees the objects on the rcDead list, after running their

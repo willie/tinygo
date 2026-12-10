@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 )
 
 type node struct {
@@ -253,6 +254,89 @@ func reflectGlobals() int {
 	return total
 }
 
+type family struct {
+	parent weak.Pointer[family]
+	child  *family
+	value  int
+}
+
+var familyFreed int
+
+// weakCycle frees a parent and child that point to each other, the child
+// through a weak pointer.
+//
+//go:noinline
+func weakCycle() int {
+	freed := func(*family) { familyFreed++ }
+	parent := &family{value: 1}
+	runtime.SetFinalizer(parent, freed)
+	child := &family{parent: weak.Make(parent), value: 2}
+	runtime.SetFinalizer(child, freed)
+	parent.child = child
+	return child.parent.Value().value
+}
+
+func weakCycles() int {
+	familyFreed = 0
+	value := weakCycle()
+	return value*10 + familyFreed
+}
+
+var (
+	weakSeen     weak.Pointer[node]
+	weakRevived  *node
+	weakFinalNil bool
+)
+
+// newWeak returns weak pointers to a new object, which is freed on return,
+// and to a field in it.
+//
+//go:noinline
+func newWeak() (outer weak.Pointer[node], inner weak.Pointer[int], result int) {
+	n := &node{value: 4}
+	if weak.Make(n) == weak.Make(n) && weak.Make(n).Value() == n {
+		result |= 1
+	}
+	outer, inner = weak.Make(n), weak.Make(&n.value)
+	if inner == weak.Make(&n.value) && inner.Value() == &n.value &&
+		*(*unsafe.Pointer)(unsafe.Pointer(&outer)) != *(*unsafe.Pointer)(unsafe.Pointer(&inner)) {
+		result |= 2 // an interior pointer has its own handle
+	}
+	weakSeen = outer
+	runtime.SetFinalizer(n, func(n *node) {
+		weakFinalNil = weakSeen.Value() == nil
+		weakRevived = n
+	})
+	return outer, inner, result
+}
+
+// weakHandles checks that a weak pointer has one handle per pointer, reads
+// nil once its object is freed, also in the finalizer, and that a finalizer
+// that revives the object does not bring the old weak pointer back.
+func weakHandles() int {
+	outer, inner, result := newWeak()
+	if outer.Value() == nil && inner.Value() == nil && weakFinalNil {
+		result |= 4
+	}
+	again := weak.Make(weakRevived)
+	if again != outer && again.Value() == weakRevived {
+		result |= 8
+	}
+	weakRevived, weakSeen = nil, weak.Pointer[node]{}
+	return result
+}
+
+var weakGlobal node
+
+// weakToGlobal makes a weak pointer to a global. Its handle is never freed.
+func weakToGlobal() int {
+	w := weak.Make(&weakGlobal)
+	if w != weak.Make(&weakGlobal) || w.Value() != &weakGlobal {
+		return 0
+	}
+	return 1
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -262,6 +346,8 @@ func live() uint64 {
 func main() {
 	// The first finalizer allocates the runtime's table of them.
 	runtime.SetFinalizer(new(node), func(*node) {})
+	// The first weak pointer allocates the runtime's table of them.
+	weak.Make(new(node))
 	for _, c := range []struct {
 		name string
 		run  func() int
@@ -279,6 +365,9 @@ func main() {
 		{"globals", globalSlices},
 		{"finalizer", finalizerDuringClear},
 		{"reflect", reflectGlobals},
+		{"weak", weakCycles},
+		{"handles", weakHandles},
+		{"global", weakToGlobal},
 	} {
 		before := live()
 		result := c.run()
