@@ -10,3 +10,4 @@ integers 1 left behind 0
 arrays 10 left behind 0
 globals 7 left behind 0
 finalizer 5 left behind 0
+reflect 3 left behind 0

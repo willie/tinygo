@@ -4,6 +4,7 @@ package main
 // number of heap objects it left behind.
 
 import (
+	"reflect"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -229,6 +230,29 @@ func finalizerDuringClear() int {
 	return value
 }
 
+var reflectGlobal, reflectEmpty [4]tagged
+
+func fillReflectGlobal() {
+	for i := range reflectGlobal {
+		reflectGlobal[i] = tagged{&node{value: i}, i}
+	}
+}
+
+// reflectGlobals overwrites pointers in a global array through reflect.
+func reflectGlobals() int {
+	array := reflect.ValueOf(&reflectGlobal).Elem()
+	fillReflectGlobal()
+	reflect.Copy(array.Slice(0, 4), reflect.ValueOf(reflectEmpty[:]))
+	fillReflectGlobal()
+	array.Index(1).Set(reflect.ValueOf(tagged{}))
+	reflect.Swapper(reflectGlobal[:])(0, 3)
+	total := reflectGlobal[0].n.value
+	array.SetZero()
+	fillReflectGlobal()
+	array.Slice(0, 4).Clear()
+	return total
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -254,6 +278,7 @@ func main() {
 		{"arrays", stackArrays},
 		{"globals", globalSlices},
 		{"finalizer", finalizerDuringClear},
+		{"reflect", reflectGlobals},
 	} {
 		before := live()
 		result := c.run()

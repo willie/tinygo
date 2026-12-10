@@ -21,12 +21,12 @@ func Swapper(slice interface{}) func(i, j int) {
 		return func(i, j int) {}
 	}
 
-	typ := v.typecode.Elem()
+	typ := v.typecode.elem()
 	size := typ.Size()
 
 	header := (*sliceHeader)(v.value)
 	// The buffer has the layout of an element so the GC sees its pointers.
-	tmp := alloc(size, v.typecode.elem().gcLayout())
+	tmp := alloc(size, typ.gcLayout())
 
 	return func(i, j int) {
 		if uint(i) >= uint(header.len) || uint(j) >= uint(header.len) {
@@ -34,8 +34,8 @@ func Swapper(slice interface{}) func(i, j int) {
 		}
 		val1 := unsafe.Add(header.data, uintptr(i)*size)
 		val2 := unsafe.Add(header.data, uintptr(j)*size)
-		memcpy(tmp, val1, size)
-		memcpy(val1, val2, size)
-		memcpy(val2, tmp, size)
+		typedMemcpy(typ, tmp, val1, size)
+		typedMemcpy(typ, val1, val2, size)
+		typedMemcpy(typ, val2, tmp, size)
 	}
 }

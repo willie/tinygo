@@ -884,8 +884,9 @@ func (v Value) Clear() {
 		mapclear(v.pointer())
 	case Slice:
 		hdr := (*sliceHeader)(v.value)
-		elemSize := v.typecode.underlying().elem().Size()
-		memzero(hdr.data, elemSize*hdr.len)
+		elem := v.typecode.underlying().elem()
+		elemSize := elem.Size()
+		typedMemzero(elem, hdr.data, elemSize*hdr.len)
 	default:
 		panic(&ValueError{Method: "Clear", Kind: v.Kind()})
 	}
@@ -1384,9 +1385,9 @@ func (v Value) Set(x Value) {
 
 	size := v.typecode.Size()
 	if size <= inlineLimit(x.typecode) && !x.isIndirect() {
-		memcpy(v.value, x.inlineValuePointer(), size)
+		typedMemcpy(v.typecode, v.value, x.inlineValuePointer(), size)
 	} else {
-		memcpy(v.value, x.value, size)
+		typedMemcpy(v.typecode, v.value, x.value, size)
 	}
 }
 
@@ -1394,7 +1395,7 @@ func (v Value) SetZero() {
 	v.checkAddressable()
 	v.checkRO()
 	size := v.typecode.Size()
-	memzero(v.value, size)
+	typedMemzero(v.typecode, v.value, size)
 }
 
 func (v Value) SetBool(x bool) {
@@ -2175,8 +2176,8 @@ func Copy(dst, src Value) int {
 	}
 
 	minLen := min(dstlen, srclen)
-	elemSize := dst.typecode.elem().Size()
-	memmove(dstbuf, srcbuf, minLen*elemSize)
+	elem := dst.typecode.elem()
+	typedMemmove(elem, dstbuf, srcbuf, minLen*elem.Size())
 	return int(minLen)
 }
 
