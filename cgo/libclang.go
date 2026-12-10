@@ -244,8 +244,13 @@ func (f *cgoFile) createASTNode(name string, c clangCursor) (ast.Node, any) {
 			defer C.clang_PrintingPolicy_dispose(policy)
 			C.clang_PrintingPolicy_setProperty(policy, C.CXPrintingPolicy_TerseOutput, 1)
 			stringSignature = getString(C.tinygo_clang_getCursorPrettyPrinted(c, policy))
-			stringSignature = strings.Replace(stringSignature, " "+name+"(", " "+exportName+"(", 1)
+			// The name follows a space or, with a pointer result, a star.
+			if i := strings.Index(stringSignature, name+"("); i >= 0 {
+				stringSignature = stringSignature[:i] + exportName + stringSignature[i+len(name):]
+			}
+			// An inline definition would not be visible to the linker either.
 			stringSignature = strings.TrimPrefix(stringSignature, "static ")
+			stringSignature = strings.TrimPrefix(stringSignature, "inline ")
 		}
 		args := make([]*ast.Field, numArgs)
 		decl := &ast.FuncDecl{
