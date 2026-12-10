@@ -459,7 +459,7 @@ func setHeapEnd(newHeapEnd uintptr) {
 	// metadata does not overlap the old metadata. If that isn't true, memmove
 	// should be used to avoid corruption.
 	// This assert checks whether that's true.
-	if gcAsserts && uintptr(metadataStart) < uintptr(oldMetadataStart)+oldMetadataSize {
+	if gcAsserts && !rcEnabled && uintptr(metadataStart) < uintptr(oldMetadataStart)+oldMetadataSize {
 		gcLock.Unlock()
 		runtimeFatal("gc: heap did not grow enough at once")
 	}

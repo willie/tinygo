@@ -117,9 +117,14 @@ func rcHeapAddresses() {
 func rcGrowMetadata(oldMetadataStart unsafe.Pointer, oldEndBlock gcBlock) {
 	oldTable := rcTable
 	rcHeapAddresses()
-	memcpy(metadataStart, oldMetadataStart, uintptr(oldEndBlock+blocksPerStateByte-1)/blocksPerStateByte)
+	// Both move up and may overlap their old places after a small growth,
+	// so the table, which is higher, moves first.
 	chunks := uintptr(oldEndBlock+rcChunk-1) / rcChunk
-	memcpy(rcTable, oldTable, chunks*unsafe.Sizeof(rcChunkEntry{}))
+	memmove(rcTable, oldTable, chunks*unsafe.Sizeof(rcChunkEntry{}))
+	states := uintptr(oldEndBlock+blocksPerStateByte-1) / blocksPerStateByte
+	memmove(metadataStart, oldMetadataStart, states)
+	// The rest of the new states may lie where the old table was.
+	memzero(unsafe.Add(metadataStart, states), uintptr(endBlock+blocksPerStateByte-1)/blocksPerStateByte-states)
 }
 
 // rcObject returns the header and head block of the live heap object that
