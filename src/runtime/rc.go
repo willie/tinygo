@@ -242,7 +242,12 @@ func rcCopyUnits(dst, src unsafe.Pointer, units uintptr, layout gcLayout, first 
 // rcMemzero clears n bytes of elements with the given layout. Unlike rcClear
 // it releases their pointers wherever dst is, also outside the heap.
 func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
-	rcClearUnits(dst, n/rcAlign, parseGCLayout(layout), 0)
+	switch l := parseGCLayout(layout); {
+	case !l.known():
+		rcClear(dst, n)
+	case !l.pointerFree():
+		rcClearUnits(dst, n/rcAlign, l, 0)
+	}
 	memzero(dst, n)
 	rcDrain()
 }
