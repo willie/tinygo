@@ -76,10 +76,12 @@ so `sync.Pool` drops its items.
 
 Run over 350 Go files with `go/format` and 300 Markdown files with goldmark,
 both of which build cycles in every syntax tree, the live heap stays flat
-across rounds and the output matches Go's. Both run 7 to 9 times as long as
+across rounds and the output matches Go's. Both run 6 to 7 times as long as
 with the default collector. The cycle collector takes about 1% of that. Most
 of the rest is counting: `go/format` changes a count 147 million times in
-four rounds, and finding the object's header takes about half the time.
+four rounds. Finding the object's header is the largest single cost. The
+header is in the object's last block, so a lookup reads the block states a
+word at a time to the end of the 64-block chunk, then the chunk table.
 
 Three things keep the counting down. A function that returns a pointer it
 holds hands the caller that reference, so it neither retains the result nor

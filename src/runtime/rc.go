@@ -8,6 +8,7 @@ package runtime
 import (
 	"internal/gclayout"
 	"internal/task"
+	"math/bits"
 	"unsafe"
 )
 
@@ -44,35 +45,35 @@ func rcEntry(chunk gcBlock) *rcChunkEntry {
 	return (*rcChunkEntry)(unsafe.Add(rcTable, uintptr(chunk)*unsafe.Sizeof(rcChunkEntry{})))
 }
 
-// rcFindHead is findHead in time independent of the object size. It walks at
-// most to the end of the chunk of b and then reads the table.
+// rcFindHead is findHead in time independent of the object size. It reads
+// the block states a word at a time to the end of the chunk of b, and then
+// the table.
 func rcFindHead(b gcBlock) gcBlock {
-	head := b
+	const wordBlocks = gcBlock(unsafe.Sizeof(uintptr(0)) * blocksPerStateByte)
+	const lowNibbles = ^uintptr(0) / 0xff * 0x0f
 	last := b | (rcChunk - 1)
-	// The entry is current while the last block of the chunk is a tail.
-	if last < endBlock && b.state() == blockStateTail && last.state() == blockStateTail {
-		if e := rcEntry(last / rcChunk); e.start <= b {
-			head = e.head
-			if rcDebug && head != b.walkToHead() {
-				runtimeFatal("rc: wrong object head")
-			}
-			return head
+	head := gcBlock(0)
+	// Each byte holds the head bits of four blocks in its low nibble and their
+	// tail bits in its high nibble.
+	for w := b &^ (wordBlocks - 1); w <= last && w < endBlock; w += wordBlocks {
+		x := *(*uintptr)(unsafe.Add(metadataStart, w/blocksPerStateByte))
+		if GOARCH == "mips" {
+			x = uintptr(bits.ReverseBytes(uint(x)))
 		}
-	}
-	for {
-		if head > last {
+		notTail := (^(x >> 4) | x) & lowNibbles
+		if w < b {
+			skip := b - w
+			notTail &= ^uintptr(0) << (skip/blocksPerStateByte*8 + skip%blocksPerStateByte)
+		}
+		if notTail != 0 {
+			bit := gcBlock(bits.TrailingZeros(uint(notTail)))
+			head = w + bit/8*blocksPerStateByte + bit%8
+			break
+		}
+		// Every block from b to the end of the chunk is a tail.
+		if w+wordBlocks > last {
 			head = rcEntry(last / rcChunk).head
-			break
 		}
-		stateByte := head.stateByte()
-		if stateByte == blockStateByteAllTails {
-			head += blocksPerStateByte - head%blocksPerStateByte
-			continue
-		}
-		if head.stateFromByte(stateByte) != blockStateTail {
-			break
-		}
-		head++
 	}
 	if rcDebug && head != b.walkToHead() {
 		runtimeFatal("rc: wrong object head")
