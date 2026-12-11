@@ -180,6 +180,10 @@ func rcCounted(p unsafe.Pointer) *objHeader {
 
 // rcRetain adds a reference to the object p points into, if any.
 func rcRetain(p unsafe.Pointer) {
+	// The check is inlined, so a pointer to the stack or a global costs no call.
+	if !isOnHeap(uintptr(p)) {
+		return
+	}
 	if h := rcCounted(p); h != nil {
 		h.next++
 	}
@@ -189,7 +193,7 @@ func rcRetain(p unsafe.Pointer) {
 // the object when that was the last one.
 func rcRelease(p unsafe.Pointer) {
 	// The check is inlined where the compiler releases a held value.
-	if p != nil {
+	if isOnHeap(uintptr(p)) {
 		rcReleasePointer(p)
 	}
 }
@@ -233,6 +237,13 @@ func rcInObject(slot uintptr, head gcBlock) bool {
 // rcRetainAt retains p for the memory word at slot, unless p points into the
 // object that holds slot.
 func rcRetainAt(slot, p unsafe.Pointer) {
+	if isOnHeap(uintptr(p)) {
+		rcRetainHeapAt(slot, p)
+	}
+}
+
+//go:noinline
+func rcRetainHeapAt(slot, p unsafe.Pointer) {
 	h, head := rcObject(uintptr(p))
 	if rcDebug && h == nil && rcFreed(uintptr(p)) {
 		runtimeFatal("rc: pointer to free memory")
@@ -244,6 +255,13 @@ func rcRetainAt(slot, p unsafe.Pointer) {
 
 // rcReleaseAt is rcRelease for the memory word at slot, which held p.
 func rcReleaseAt(slot, p unsafe.Pointer) {
+	if isOnHeap(uintptr(p)) {
+		rcReleaseHeapAt(slot, p)
+	}
+}
+
+//go:noinline
+func rcReleaseHeapAt(slot, p unsafe.Pointer) {
 	h, head := rcObject(uintptr(p))
 	if rcDebug && h == nil && rcFreed(uintptr(p)) {
 		runtimeFatal("rc: pointer to free memory")

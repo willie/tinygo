@@ -47,8 +47,15 @@ type rcPass struct {
 
 	// Per function.
 	fn         llvm.Value
-	entryFirst llvm.Value   // original first instruction of the entry block
-	slots      []llvm.Value // hidden stack slots, each holding one pointer
+	entryFirst llvm.Value       // original first instruction of the entry block
+	slots      []llvm.Value     // hidden stack slots, each holding one pointer
+	holds      map[heldLeaf]int // the index in slots of the slot that holds each held pointer
+}
+
+// heldLeaf names one pointer of a held value.
+type heldLeaf struct {
+	value llvm.Value
+	path  string
 }
 
 // InsertReferenceCounts adds reference counting to every function in the
@@ -290,6 +297,7 @@ func returnsParamPointer(fn llvm.Value) bool {
 func (p *rcPass) function(fn llvm.Value) error {
 	p.fn = fn
 	p.slots = nil
+	p.holds = map[heldLeaf]int{}
 
 	// Inlined counting calls split the entry block. An alloca left after one
 	// becomes dynamic, so fixed-size allocas move to the start first.
@@ -447,10 +455,18 @@ func (p *rcPass) function(fn llvm.Value) error {
 		p.before(inst)
 		addrs := make([]llvm.Value, len(leaves))
 		olds := make([]llvm.Value, len(leaves))
+		null := llvm.ConstNull(p.ptrType)
 		for i, leaf := range leaves {
 			addrs[i] = p.address(dst, leaf)
-			p.retainIn(dst, addrs[i], p.extract(value, leaf))
+			ptr := p.extract(value, leaf)
 			olds[i] = p.builder.CreateLoad(p.ptrType, addrs[i], "rc.old")
+			if !ptr.IsAConstant().IsNil() {
+				continue // a constant is not counted
+			}
+			// Storing the pointer already there changes no count.
+			same := p.builder.CreateICmp(llvm.IntEQ, ptr, olds[i], "rc.same")
+			p.retainIn(dst, addrs[i], p.builder.CreateSelect(same, null, ptr, ""))
+			olds[i] = p.builder.CreateSelect(same, null, olds[i], "")
 		}
 		p.before(llvm.NextInstruction(inst))
 		for i, old := range olds {
@@ -514,6 +530,8 @@ func (p *rcPass) function(fn llvm.Value) error {
 			// Unlinked first, so a release that panics leaks the rest.
 			p.builder.CreateStore(p.builder.CreateLoad(p.ptrType, frame, "rc.prev"), p.frames)
 		}
+		// A returned pointer that a slot holds takes the slot's reference.
+		given := map[int]bool{}
 		if ret.OperandsCount() != 0 && !p.borrowed[fn] {
 			value := ret.Operand(0)
 			leaves, err := p.leaves(ret, value.Type())
@@ -521,11 +539,17 @@ func (p *rcPass) function(fn llvm.Value) error {
 				return err
 			}
 			for _, leaf := range leaves {
+				if i, ok := p.holds[source(value, leaf.path)]; ok && !given[i] {
+					given[i] = true
+					continue
+				}
 				p.call(p.retain, p.extract(value, leaf))
 			}
 		}
-		for _, slot := range p.slots {
-			p.call(p.release, p.builder.CreateLoad(p.ptrType, slot, "rc.held"))
+		for i, slot := range p.slots {
+			if !given[i] {
+				p.call(p.release, p.builder.CreateLoad(p.ptrType, slot, "rc.held"))
+			}
 		}
 		for _, v := range stackVars {
 			for _, leaf := range v.leaves {
@@ -534,6 +558,40 @@ func (p *rcPass) function(fn llvm.Value) error {
 		}
 	}
 	return nil
+}
+
+// source finds the value and the path in it that the pointer at path in value
+// was taken from, through insertvalue, extractvalue and bitcast.
+func source(value llvm.Value, path []int) heldLeaf {
+	for {
+		switch {
+		case !value.IsAInsertValueInst().IsNil():
+			idx := value.Indices()
+			n := min(len(idx), len(path))
+			if !slices.Equal(toInts(idx[:n]), path[:n]) {
+				value = value.Operand(0)
+				continue
+			}
+			if len(idx) > len(path) {
+				return heldLeaf{value, fmt.Sprint(path)}
+			}
+			value, path = value.Operand(1), path[len(idx):]
+		case !value.IsAExtractValueInst().IsNil():
+			value, path = value.Operand(0), append(toInts(value.Indices()), path...)
+		case !value.IsABitCastInst().IsNil():
+			value = value.Operand(0)
+		default:
+			return heldLeaf{value, fmt.Sprint(path)}
+		}
+	}
+}
+
+func toInts(idx []uint32) []int {
+	ints := make([]int, len(idx))
+	for i, x := range idx {
+		ints[i] = int(x)
+	}
+	return ints
 }
 
 // stackVar is a stack variable with pointers that are counted.
@@ -849,6 +907,7 @@ func (p *rcPass) hold(values []llvm.Value, next llvm.Value, owned bool) error {
 			return err
 		}
 		for _, leaf := range leaves {
+			p.holds[heldLeaf{value, fmt.Sprint(leaf.path)}] = len(p.slots)
 			all = append(all, held{value, leaf, p.newSlot()})
 		}
 	}

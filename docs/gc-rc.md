@@ -14,7 +14,8 @@ header.
 
 The compiler pass is `transform/rc.go`. The runtime is `src/runtime/rc.go`
 and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
-`testdata/rc-goroutines.go`, `testdata/rc-cgo` and `testdata/c-archive`.
+`testdata/rc-goroutines.go`, `testdata/rc-cycles.go`, `testdata/rc-cgo` and
+`testdata/c-archive`.
 
 ## Rules a program sees
 
@@ -75,10 +76,16 @@ so `sync.Pool` drops its items.
 
 Run over 350 Go files with `go/format` and 300 Markdown files with goldmark,
 both of which build cycles in every syntax tree, the live heap stays flat
-across rounds and the output matches Go's. Both run 7 to 10 times as long as
+across rounds and the output matches Go's. Both run 7 to 9 times as long as
 with the default collector. The cycle collector takes about 1% of that. Most
-of the rest is counting: `go/format` finds an object's header 184 million
-times in four rounds, and those lookups take about half the time.
+of the rest is counting: `go/format` changes a count 147 million times in
+four rounds, and finding the object's header takes about half the time.
+
+Three things keep the counting down. A function that returns a pointer it
+holds hands the caller that reference, so it neither retains the result nor
+releases the hold. A store of the pointer a word already holds changes no
+count. A pointer to the stack or a global is told apart inline, without a
+call.
 
 ### Panics
 

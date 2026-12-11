@@ -129,9 +129,6 @@ throw:                                            ; preds = %entry
   unreachable
 
 ok:                                               ; preds = %entry
-  call void @runtime.rcRetain(ptr %l, ptr undef)
-  %rc.held = load ptr, ptr %rc.slot, align 4
-  call void @runtime.rcRelease(ptr %rc.held, ptr undef)
   ret ptr %l
 }
 
@@ -163,21 +160,27 @@ a:                                                ; preds = %entry
 
 b:                                                ; preds = %a, %entry
   %phi = phi ptr [ %f, %entry ], [ %l, %a ]
-  call void @runtime.rcRetainAt(ptr %p, ptr %phi, ptr undef)
   %rc.old = load ptr, ptr %p, align 4
+  %rc.same = icmp eq ptr %phi, %rc.old
+  %0 = select i1 %rc.same, ptr null, ptr %phi
+  call void @runtime.rcRetainAt(ptr %p, ptr %0, ptr undef)
+  %1 = select i1 %rc.same, ptr null, ptr %rc.old
   store ptr %phi, ptr %p, align 4
-  call void @runtime.rcReleaseAt(ptr %p, ptr %rc.old, ptr undef)
+  call void @runtime.rcReleaseAt(ptr %p, ptr %1, ptr undef)
   %g = call ptr @main.checked(ptr %p, ptr null)
-  call void @runtime.rcRetainAt(ptr %p, ptr %g, ptr undef)
   %rc.old5 = load ptr, ptr %p, align 4
+  %rc.same6 = icmp eq ptr %g, %rc.old5
+  %2 = select i1 %rc.same6, ptr null, ptr %g
+  call void @runtime.rcRetainAt(ptr %p, ptr %2, ptr undef)
+  %3 = select i1 %rc.same6, ptr null, ptr %rc.old5
   store ptr %g, ptr %p, align 4
-  call void @runtime.rcReleaseAt(ptr %p, ptr %rc.old5, ptr undef)
+  call void @runtime.rcReleaseAt(ptr %p, ptr %3, ptr undef)
   %rc.held = load ptr, ptr %rc.slot, align 4
   call void @runtime.rcRelease(ptr %rc.held, ptr undef)
-  %rc.held6 = load ptr, ptr %rc.slot1, align 4
-  call void @runtime.rcRelease(ptr %rc.held6, ptr undef)
-  %rc.held7 = load ptr, ptr %rc.slot3, align 4
+  %rc.held7 = load ptr, ptr %rc.slot1, align 4
   call void @runtime.rcRelease(ptr %rc.held7, ptr undef)
+  %rc.held8 = load ptr, ptr %rc.slot3, align 4
+  call void @runtime.rcRelease(ptr %rc.held8, ptr undef)
   ret void
 }
 
@@ -323,18 +326,79 @@ define void @main.pointers(ptr %p, ptr %f, ptr %g, ptr %context) {
 define void @main.late(ptr %p, ptr %q, ptr %context) {
   %slot = alloca ptr, align 4
   store ptr null, ptr %slot, align 4
-  call void @runtime.rcRetainAt(ptr %p, ptr %q, ptr undef)
   %rc.old = load ptr, ptr %p, align 4
+  %rc.same = icmp eq ptr %q, %rc.old
+  %1 = select i1 %rc.same, ptr null, ptr %q
+  call void @runtime.rcRetainAt(ptr %p, ptr %1, ptr undef)
+  %2 = select i1 %rc.same, ptr null, ptr %rc.old
   store ptr %q, ptr %p, align 4
-  call void @runtime.rcReleaseAt(ptr %p, ptr %rc.old, ptr undef)
-  call void @runtime.rcRetain(ptr %q, ptr undef)
+  call void @runtime.rcReleaseAt(ptr %p, ptr %2, ptr undef)
   %rc.old1 = load ptr, ptr %slot, align 4
+  %rc.same2 = icmp eq ptr %q, %rc.old1
+  %3 = select i1 %rc.same2, ptr null, ptr %q
+  call void @runtime.rcRetain(ptr %3, ptr undef)
+  %4 = select i1 %rc.same2, ptr null, ptr %rc.old1
   store ptr %q, ptr %slot, align 4
-  call void @runtime.rcRelease(ptr %rc.old1, ptr undef)
+  call void @runtime.rcRelease(ptr %4, ptr undef)
   call void @external(ptr %slot)
   %rc.local = load ptr, ptr %slot, align 4
   call void @runtime.rcRelease(ptr %rc.local, ptr undef)
   ret void
+}
+
+define ptr @main.handOver(ptr %p, ptr %context) {
+  %rc.slot = alloca ptr, align 4
+  store ptr null, ptr %rc.slot, align 4
+  %l = load ptr, ptr %p, align 4
+  %rc.prev = load ptr, ptr %rc.slot, align 4
+  %rc.same = icmp eq ptr %l, %rc.prev
+  %1 = select i1 %rc.same, ptr null, ptr %l
+  call void @runtime.rcRetain(ptr %1, ptr undef)
+  %2 = select i1 %rc.same, ptr null, ptr %rc.prev
+  store ptr %l, ptr %rc.slot, align 4
+  call void @runtime.rcRelease(ptr %2, ptr undef)
+  call void @external(ptr null)
+  ret ptr %l
+}
+
+define { ptr, ptr, ptr } @main.handOverTwice(ptr %p, ptr %context) {
+  %rc.slot = alloca ptr, align 4
+  store ptr null, ptr %rc.slot, align 4
+  %l = load ptr, ptr %p, align 4
+  %rc.prev = load ptr, ptr %rc.slot, align 4
+  %rc.same = icmp eq ptr %l, %rc.prev
+  %1 = select i1 %rc.same, ptr null, ptr %l
+  call void @runtime.rcRetain(ptr %1, ptr undef)
+  %2 = select i1 %rc.same, ptr null, ptr %rc.prev
+  store ptr %l, ptr %rc.slot, align 4
+  call void @runtime.rcRelease(ptr %2, ptr undef)
+  call void @external(ptr null)
+  %inner = getelementptr inbounds i8, ptr %l, i32 4
+  %r0 = insertvalue { ptr, ptr, ptr } zeroinitializer, ptr %l, 0
+  %r1 = insertvalue { ptr, ptr, ptr } %r0, ptr %l, 1
+  %r2 = insertvalue { ptr, ptr, ptr } %r1, ptr %inner, 2
+  %3 = extractvalue { ptr, ptr, ptr } %r2, 1
+  call void @runtime.rcRetain(ptr %3, ptr undef)
+  %4 = extractvalue { ptr, ptr, ptr } %r2, 2
+  call void @runtime.rcRetain(ptr %4, ptr undef)
+  ret { ptr, ptr, ptr } %r2
+}
+
+define ptr @main.handOverField(ptr %p, ptr %context) {
+  %rc.slot = alloca ptr, align 4
+  store ptr null, ptr %rc.slot, align 4
+  %l = load { ptr, i32 }, ptr %p, align 4
+  %1 = extractvalue { ptr, i32 } %l, 0
+  %rc.prev = load ptr, ptr %rc.slot, align 4
+  %rc.same = icmp eq ptr %1, %rc.prev
+  %2 = select i1 %rc.same, ptr null, ptr %1
+  call void @runtime.rcRetain(ptr %2, ptr undef)
+  %3 = select i1 %rc.same, ptr null, ptr %rc.prev
+  store ptr %1, ptr %rc.slot, align 4
+  call void @runtime.rcRelease(ptr %3, ptr undef)
+  call void @external(ptr null)
+  %f = extractvalue { ptr, i32 } %l, 0
+  ret ptr %f
 }
 
 attributes #0 = { "tinygo-norc" }

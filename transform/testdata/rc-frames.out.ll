@@ -43,32 +43,35 @@ define void @main.frame(ptr %p, ptr %q, ptr %context) {
   store ptr null, ptr %1, align 4
   %slot = alloca ptr, align 4
   store ptr null, ptr %slot, align 4
-  %rc.prev1 = load ptr, ptr @"internal/task.rcFrames", align 4
-  %2 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 0
-  store ptr %rc.prev1, ptr %2, align 4
-  %3 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 1
-  store ptr null, ptr %3, align 4
-  %4 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 2
-  store ptr @"main.frame$rcunwind", ptr %4, align 4
-  %5 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 4
-  store ptr %slot, ptr %5, align 4
-  store ptr %rc.frame, ptr @"internal/task.rcFrames", align 4
-  call void @runtime.rcRetain(ptr %q, ptr undef)
   %rc.old = load ptr, ptr %slot, align 4
+  %rc.same1 = icmp eq ptr %q, %rc.old
+  %2 = select i1 %rc.same1, ptr null, ptr %q
+  %rc.prev2 = load ptr, ptr @"internal/task.rcFrames", align 4
+  %3 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 0
+  store ptr %rc.prev2, ptr %3, align 4
+  %4 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 1
+  store ptr null, ptr %4, align 4
+  %5 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 2
+  store ptr @"main.frame$rcunwind", ptr %5, align 4
+  %6 = getelementptr inbounds [5 x ptr], ptr %rc.frame, i32 0, i32 4
+  store ptr %slot, ptr %6, align 4
+  store ptr %rc.frame, ptr @"internal/task.rcFrames", align 4
+  call void @runtime.rcRetain(ptr %2, ptr undef)
+  %7 = select i1 %rc.same1, ptr null, ptr %rc.old
   store ptr %q, ptr %slot, align 4
-  call void @runtime.rcRelease(ptr %rc.old, ptr undef)
+  call void @runtime.rcRelease(ptr %7, ptr undef)
   %a = load ptr, ptr %p, align 4
   %rc.prev = load ptr, ptr %1, align 4
   %rc.same = icmp eq ptr %a, %rc.prev
-  %6 = select i1 %rc.same, ptr null, ptr %a
-  call void @runtime.rcRetain(ptr %6, ptr undef)
-  %7 = select i1 %rc.same, ptr null, ptr %rc.prev
+  %8 = select i1 %rc.same, ptr null, ptr %a
+  call void @runtime.rcRetain(ptr %8, ptr undef)
+  %9 = select i1 %rc.same, ptr null, ptr %rc.prev
   store ptr %a, ptr %1, align 4
-  call void @runtime.rcRelease(ptr %7, ptr undef)
+  call void @runtime.rcRelease(ptr %9, ptr undef)
   call void @external(ptr %slot)
   %av = load i32, ptr %a, align 4
-  %rc.prev2 = load ptr, ptr %rc.frame, align 4
-  store ptr %rc.prev2, ptr @"internal/task.rcFrames", align 4
+  %rc.prev3 = load ptr, ptr %rc.frame, align 4
+  store ptr %rc.prev3, ptr @"internal/task.rcFrames", align 4
   %rc.held = load ptr, ptr %1, align 4
   call void @runtime.rcRelease(ptr %rc.held, ptr undef)
   %rc.local = load ptr, ptr %slot, align 4
@@ -79,10 +82,13 @@ define void @main.frame(ptr %p, ptr %q, ptr %context) {
 define void @main.leaf(ptr %p, ptr %q, ptr %context) {
   %slot = alloca ptr, align 4
   store ptr null, ptr %slot, align 4
-  call void @runtime.rcRetain(ptr %q, ptr undef)
   %rc.old = load ptr, ptr %slot, align 4
+  %rc.same = icmp eq ptr %q, %rc.old
+  %1 = select i1 %rc.same, ptr null, ptr %q
+  call void @runtime.rcRetain(ptr %1, ptr undef)
+  %2 = select i1 %rc.same, ptr null, ptr %rc.old
   store ptr %q, ptr %slot, align 4
-  call void @runtime.rcRelease(ptr %rc.old, ptr undef)
+  call void @runtime.rcRelease(ptr %2, ptr undef)
   %rc.old1 = load ptr, ptr %p, align 4
   store ptr null, ptr %p, align 4
   call void @runtime.rcReleaseAt(ptr %p, ptr %rc.old1, ptr undef)

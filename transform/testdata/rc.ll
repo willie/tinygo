@@ -230,4 +230,32 @@ define void @main.late(ptr %p, ptr %q, ptr %context) {
   ret void
 }
 
+; The loaded pointer is held across the call. Its slot's reference becomes
+; the result's, so it is neither retained nor released at the return.
+define ptr @main.handOver(ptr %p, ptr %context) {
+  %l = load ptr, ptr %p, align 4
+  call void @external(ptr null)
+  ret ptr %l
+}
+
+; Only one of the two copies of the held pointer takes the slot's reference.
+; The pointer into the object is another value, so it is retained.
+define { ptr, ptr, ptr } @main.handOverTwice(ptr %p, ptr %context) {
+  %l = load ptr, ptr %p, align 4
+  call void @external(ptr null)
+  %inner = getelementptr inbounds i8, ptr %l, i32 4
+  %r0 = insertvalue { ptr, ptr, ptr } undef, ptr %l, 0
+  %r1 = insertvalue { ptr, ptr, ptr } %r0, ptr %l, 1
+  %r2 = insertvalue { ptr, ptr, ptr } %r1, ptr %inner, 2
+  ret { ptr, ptr, ptr } %r2
+}
+
+; A pointer taken from a held aggregate takes the slot of its leaf.
+define ptr @main.handOverField(ptr %p, ptr %context) {
+  %l = load { ptr, i32 }, ptr %p, align 4
+  call void @external(ptr null)
+  %f = extractvalue { ptr, i32 } %l, 0
+  ret ptr %f
+}
+
 attributes #0 = { "tinygo-norc" }
