@@ -289,28 +289,70 @@ func cleanups() int {
 }
 
 var (
-	weakTimer weak.Pointer[time.Timer]
-	weakSeen  *time.Timer
+	weakTimer   weak.Pointer[time.Timer]
+	weakCleaned int
 )
 
 // weakTimers drops a running timer with a weak pointer to it, and a stopped
-// one whose cleanup reads that weak pointer.
+// one whose cleanup reads that weak pointer, in the order given.
 //
 //go:noinline
-func weakTimers() {
+func weakTimers(weakFirst bool) {
+	if weakFirst {
+		running := time.NewTimer(time.Hour)
+		weakTimer = weak.Make(running)
+	}
 	stopped := time.NewTimer(time.Hour)
 	stopped.Stop()
-	runtime.AddCleanup(stopped, func(int) { weakSeen = weakTimer.Value() }, 0)
-	running := time.NewTimer(time.Hour)
-	weakTimer = weak.Make(running)
+	runtime.AddCleanup(stopped, func(int) {
+		if weakTimer.Value() == nil {
+			weakCleaned++
+		}
+	}, 0)
+	if !weakFirst {
+		running := time.NewTimer(time.Hour)
+		weakTimer = weak.Make(running)
+	}
 }
 
 // weaks checks that a cleanup cannot reach a timer the same pass frees.
 func weaks() int {
-	weakTimers()
+	weakCleaned = 0
+	weakTimers(true)
 	runtime.GC()
-	if weakSeen != nil {
-		weakSeen = nil
+	weakTimers(false)
+	runtime.GC()
+	return weakCleaned
+}
+
+// unregisteredTimers drops timers whose finalizer or cleanup was removed, and
+// one whose channel the program replaced.
+//
+//go:noinline
+func unregisteredTimers() {
+	for range 50 {
+		t := time.NewTimer(time.Hour)
+		runtime.SetFinalizer(t, func(*time.Timer) {})
+		runtime.SetFinalizer(t, nil)
+		u := time.NewTimer(time.Hour)
+		runtime.AddCleanup(u, func(int) {}, 0).Stop()
+	}
+	t := time.NewTimer(time.Hour)
+	t.C = nil
+}
+
+// unregistered checks that timers are freed without runtime.GC once nothing
+// is registered on them.
+func unregistered() int {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before := m.HeapObjects
+	unregisteredTimers()
+	for range 200 {
+		time.NewTimer(time.Hour)
+	}
+	runtime.ReadMemStats(&m)
+	if m.HeapObjects > before+100 {
 		return 0
 	}
 	return 1
@@ -378,6 +420,7 @@ func main() {
 		{"finalizers", finalizers},
 		{"cleanups", cleanups},
 		{"weaks", weaks},
+		{"unregistered", unregistered},
 		{"closures", closures},
 		{"panics", panics},
 	}

@@ -9,6 +9,7 @@ timers 6 left behind 0
 pressure 1 left behind 0
 finalizers 1 left behind 5
 cleanups 100 left behind 0
-weaks 1 left behind 0
+weaks 2 left behind 0
+unregistered 1 left behind 0
 closures 7 left behind 0
 panics 3 left behind 0

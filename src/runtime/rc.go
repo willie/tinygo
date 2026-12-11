@@ -620,7 +620,8 @@ func rcCollectTimers(callbacks bool) {
 			}
 			rcRelease(unsafe.Pointer(n))
 		}
-		(*channel)(t.c).timer = nil
+		c := (*channel)((*[2]unsafe.Pointer)(unsafe.Pointer(&t.timer.arg))[1])
+		c.timer = nil
 		rcRelease(unsafe.Pointer(t))
 	}
 	rcFreeing = freeing
@@ -634,7 +635,8 @@ func rcTimerUnused(t *timeTimer, callbacks bool) bool {
 	if t.timer.node != nil || t.timer.blocked != 0 {
 		return false // waiting in a timer heap, or a receive waits for it
 	}
-	c := (*channel)(t.c)
+	// The callback argument holds the channel even if the program changed C.
+	c := (*channel)((*[2]unsafe.Pointer)(unsafe.Pointer(&t.timer.arg))[1])
 	if c == nil || c.timer != &t.timer {
 		return false
 	}
@@ -642,9 +644,9 @@ func rcTimerUnused(t *timeTimer, callbacks bool) bool {
 	if rcKept(unsafe.Pointer(t), callbacks) || rcKept(unsafe.Pointer(c), callbacks) || n != nil && rcKept(unsafe.Pointer(n), callbacks) {
 		return false
 	}
-	// The channel is in t.c and, for the callback, in t.timer.arg.
+	// The channel is in t.timer.arg and, unless the program changed it, in C.
 	inner := uintptr(1)
-	if (*[2]unsafe.Pointer)(unsafe.Pointer(&t.timer.arg))[1] == unsafe.Pointer(c) {
+	if t.c == unsafe.Pointer(c) {
 		inner++
 	}
 	if rcRefs(unsafe.Pointer(c)) != inner {
@@ -665,23 +667,28 @@ func rcTimerUnused(t *timeTimer, callbacks bool) bool {
 
 // rcKept reports whether the timer collector must keep the object p points
 // into. A finalizer could keep a group whose links are cut, as in Go a cycle
-// with a finalizer is kept. Without callbacks, a cleanup or weak pointer,
-// which share the finalizer bit, keeps it too.
+// with a finalizer is kept. Without callbacks, a cleanup or weak pointer keeps
+// it too. The finalizer bit, which all three set, is only a filter.
 func rcKept(p unsafe.Pointer, callbacks bool) bool {
 	head := blockFromAddr(uintptr(p)).findHead()
 	i := finalizerBitIndex(head.address())
 	if i/8 >= uintptr(len(finalizerBits)) || finalizerBits[i/8]&(1<<(i%8)) == 0 {
 		return false // a bit is set only where the bitmap covers the heap
 	}
-	if !callbacks {
-		return true
-	}
 	for n := finalizers; n != nil; n = n.next {
 		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead() == head {
 			return true
 		}
 	}
-	return false
+	if callbacks {
+		return false
+	}
+	for n := cleanups; n != nil; n = n.next {
+		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead() == head {
+			return true
+		}
+	}
+	return weakHandles[head.findStart().address()] != nil
 }
 
 // rcRefs returns the number of references to the live object p points into.
