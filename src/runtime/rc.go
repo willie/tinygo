@@ -16,12 +16,18 @@ const rcEnabled = true
 // Object layouts count in units of pointer alignment. See gc_precise.go.
 const rcAlign = unsafe.Alignof(uintptr(0))
 
+// The drain of the running goroutine. rcDead lists objects whose count
+// reached zero, linked through objHeader.next, so a chain does not recurse.
 var (
-	// rcDead lists objects whose count reached zero, linked through
-	// objHeader.next. A list keeps a long chain of objects from recursing.
 	rcDead    *objHeader
 	rcFreeing bool
 )
+
+// rcSwapDrain exchanges the drain of the running goroutine with a saved one.
+func rcSwapDrain(dead *uintptr, freeing *bool) {
+	*dead, rcDead = uintptr(unsafe.Pointer(rcDead)), (*objHeader)(unsafe.Pointer(*dead))
+	*freeing, rcFreeing = rcFreeing, *freeing
+}
 
 // The heap is split into chunks of rcChunk blocks. For each chunk whose last
 // block is a tail, rcTable holds the start and head of the object there.
@@ -548,7 +554,11 @@ func rcFinalize(h *objHeader) bool {
 		*prev = n.next
 		n.next = nil
 		h.next = 0
-		rcCallFinalizer(unsafe.Pointer(obj), n.fn)
+		if task.Current() == nil {
+			rcStartFinalizer(unsafe.Pointer(obj), n.fn)
+		} else {
+			rcCallFinalizer(unsafe.Pointer(obj), n.fn)
+		}
 		rcRelease(unsafe.Pointer(n))
 		rcRelease(unsafe.Pointer(obj))
 		return true
@@ -563,54 +573,51 @@ func rcFinalize(h *objHeader) bool {
 		fn := n.fn
 		rcRetain(rcFuncContext(fn))
 		stopCleanup(n)
-		rcCallCleanup(fn)
+		if task.Current() == nil {
+			rcStartCleanup(fn)
+		} else {
+			rcCallCleanup(fn)
+		}
 		rcRelease(rcFuncContext(fn))
 		n = cleanups
 	}
 	return false
 }
 
-// The goroutine running a finalizer or cleanup from a drain, nil on the
-// scheduler stack. Only one runs at a time, as a drain inside it only queues.
-var (
-	rcUserActive bool
-	rcUserTask   *task.Task
-)
-
 // A release during an unwind can run them, so they run apart from the panic
 // and from the defer frames of their caller.
 func rcCallFinalizer(obj unsafe.Pointer, fn interface{}) {
-	frame, unwinding := rcUserStart()
+	deferFrame, unwinding := rcUserStart()
 	callFinalizer(obj, fn)
-	rcUserEnd(frame, unwinding)
+	rcUserEnd(deferFrame, unwinding)
 }
 
 func rcCallCleanup(fn func()) {
-	frame, unwinding := rcUserStart()
+	deferFrame, unwinding := rcUserStart()
 	fn()
-	rcUserEnd(frame, unwinding)
+	rcUserEnd(deferFrame, unwinding)
 }
 
 func rcUserStart() (deferFrame unsafe.Pointer, unwinding bool) {
-	rcUserActive, rcUserTask = true, task.Current()
-	if rcUserTask != nil {
-		deferFrame, rcUserTask.DeferFrame = rcUserTask.DeferFrame, nil
+	if t := task.Current(); t != nil {
+		deferFrame, t.DeferFrame = t.DeferFrame, nil
 	}
+	task.SetRCCalls(task.RCCalls() + 1)
 	return deferFrame, pauseUnwind()
 }
 
 func rcUserEnd(deferFrame unsafe.Pointer, unwinding bool) {
 	resumeUnwind(unwinding)
-	if rcUserTask != nil {
-		rcUserTask.DeferFrame = deferFrame
+	task.SetRCCalls(task.RCCalls() - 1)
+	if t := task.Current(); t != nil {
+		t.DeferFrame = deferFrame
 	}
-	rcUserActive, rcUserTask = false, nil
 }
 
 // rcCheckUnwind ends the program, as in Go, if a panic or Goexit that lands
 // on frame (nil leaves the goroutine) leaves a finalizer or cleanup.
 func rcCheckUnwind(frame *deferFrame, message interface{}, state panicState) {
-	if frame != nil || !rcUserActive || rcUserTask != task.Current() {
+	if frame != nil || task.RCCalls() == 0 {
 		return
 	}
 	if state&panicTrue != 0 {

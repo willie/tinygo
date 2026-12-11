@@ -154,6 +154,30 @@ func addTimer(tim *timerNode) {
 	interrupt.Restore(mask)
 }
 
+// wakeSleeper moves the first sleeping task to the runqueue if it is done.
+// With -gc=rc, the scheduler loop would keep the task, as it never returns.
+func wakeSleeper(now timeUnit) {
+	if sleepQueue != nil && now-sleepQueueBaseTime >= timeUnit(sleepQueue.Data) {
+		t := sleepQueue
+		scheduleLogTask("  awake:", t)
+		sleepQueueBaseTime += timeUnit(t.Data)
+		sleepQueue = t.Next
+		t.Next = nil
+		runqueue.Push(t)
+	}
+}
+
+// fireExpiredTimer runs the callback of the next timer if it expired. With
+// -gc=rc, the scheduler loop would keep the node, as it never returns.
+func fireExpiredTimer(now timeUnit) {
+	if next := timerQueuePeek(); next != nil && now >= next.whenTicks() {
+		scheduleLog("--- timer awoke")
+		delay := ticksToNanoseconds(now - next.whenTicks())
+		tn := timerQueuePop()
+		tn.callback(tn, delay)
+	}
+}
+
 // reAddTimer finishes firing a timer. The cooperative scheduler runs timer
 // callbacks to completion, so periodic timers can be re-added directly.
 func reAddTimer(tn *timerNode, delta int64) {
@@ -201,24 +225,9 @@ func scheduler(returnAtDeadlock bool) {
 
 		// Add tasks that are done sleeping to the end of the runqueue so they
 		// will be executed soon.
-		if sleepQueue != nil && now-sleepQueueBaseTime >= timeUnit(sleepQueue.Data) {
-			t := sleepQueue
-			scheduleLogTask("  awake:", t)
-			sleepQueueBaseTime += timeUnit(t.Data)
-			sleepQueue = t.Next
-			t.Next = nil
-			runqueue.Push(t)
-		}
+		wakeSleeper(now)
 
-		// Check for expired timers to trigger.
-		if next := timerQueuePeek(); next != nil && now >= next.whenTicks() {
-			scheduleLog("--- timer awoke")
-			delay := ticksToNanoseconds(now - next.whenTicks())
-			// Pop timer from queue.
-			tn := timerQueuePop()
-			// Run the callback stored in this timer node.
-			tn.callback(tn, delay)
-		}
+		fireExpiredTimer(now)
 
 		t := runqueue.Pop()
 		if t == nil {

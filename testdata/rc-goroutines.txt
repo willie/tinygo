@@ -8,10 +8,12 @@ large 9 left behind 0
 timers 6 left behind 0
 pressure 1 left behind 0
 finalizers 1 left behind 5
+timer finalizers 6 left behind 0
+blocking finalizer 0 left behind 0
+finalizer chain 20000 left behind 0
 cleanups 100 left behind 0
 weaks 2 left behind 0
 unregistered 1 left behind 0
 closures 7 left behind 0
 panics 3 left behind 0
 goexits 6 left behind 0
-timer finalizers 3 left behind 0

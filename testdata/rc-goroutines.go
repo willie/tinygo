@@ -423,27 +423,98 @@ func goexits() int {
 	return total
 }
 
-var timersFinalized int
-
-//go:noinline
-func startFinalizedTimer(done chan int) {
-	t := time.AfterFunc(time.Millisecond, func() { done <- 1 })
-	runtime.SetFinalizer(t, func(*time.Timer) { timersFinalized++ })
+// heapObjects counts heap objects without waiting for other goroutines.
+func heapObjects() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapObjects
 }
 
-// timerFinalizers drops timers whose last reference the scheduler holds, so
-// their finalizers run on the scheduler stack.
-func timerFinalizers() int {
-	timersFinalized = 0
-	done := make(chan int)
-	for i := range 3 {
-		startFinalizedTimer(done)
-		<-done
-		for timersFinalized <= i {
-			runtime.Gosched()
-		}
+//go:noinline
+func dropBlocking(started, release chan int) {
+	runtime.SetFinalizer(&node{}, func(*node) {
+		started <- 1
+		<-release
+	})
+}
+
+//go:noinline
+func dropNodes(n int) {
+	for range n {
+		sink = &node{}
 	}
-	return timersFinalized
+	sink = nil
+}
+
+var sink *node
+
+// blockingFinalizer frees on one goroutine while a finalizer on another
+// waits. It returns how many dropped objects were not freed meanwhile.
+func blockingFinalizer() int {
+	started := make(chan int)
+	release := make(chan int)
+	go dropBlocking(started, release)
+	<-started
+	before := heapObjects()
+	dropNodes(10)
+	kept := int(heapObjects() - before)
+	release <- 1
+	return kept
+}
+
+var chainFinalized int
+
+//go:noinline
+func buildChain(n int) {
+	var next *node
+	for range n {
+		next = &node{next: next}
+		runtime.SetFinalizer(next, func(m *node) {
+			chainFinalized++
+			m.next = nil
+		})
+	}
+	sink = next
+}
+
+//go:noinline
+func dropChain(n int, done chan int) {
+	buildChain(n)
+	sink = nil
+	done <- chainFinalized
+}
+
+// finalizerChain drops a chain of finalizers that each drop the next, on the
+// small stack of a goroutine. The drain runs them in a loop, not nested.
+func finalizerChain() int {
+	chainFinalized = 0
+	done := make(chan int)
+	go dropChain(20000, done)
+	return <-done
+}
+
+//go:noinline
+func startFinalizedTimer(done, finalized chan int) {
+	t := time.AfterFunc(time.Millisecond, func() { done <- 1 })
+	runtime.SetFinalizer(t, func(*time.Timer) { finalized <- 1 })
+}
+
+// timerFinalizers drops timers whose last reference the scheduler holds. Their
+// finalizers block, so they cannot run on the scheduler stack.
+func timerFinalizers() int {
+	done := make(chan int)
+	finalized := make(chan int)
+	for range 3 {
+		startFinalizedTimer(done, finalized)
+	}
+	total := 0
+	for range 3 {
+		total += <-done
+	}
+	for range 3 {
+		total += <-finalized
+	}
+	return total
 }
 
 // live counts heap objects once every other goroutine has exited. The
@@ -475,13 +546,15 @@ func main() {
 		{"timers", timers},
 		{"pressure", pressure},
 		{"finalizers", finalizers},
+		{"timer finalizers", timerFinalizers},
+		{"blocking finalizer", blockingFinalizer},
+		{"finalizer chain", finalizerChain},
 		{"cleanups", cleanups},
 		{"weaks", weaks},
 		{"unregistered", unregistered},
 		{"closures", closures},
 		{"panics", panics},
 		{"goexits", goexits},
-		{"timer finalizers", timerFinalizers},
 	}
 	// The first run fills the pool of goroutine stacks.
 	for _, c := range cases {
