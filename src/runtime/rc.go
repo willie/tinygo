@@ -641,9 +641,6 @@ func rcTimerUnused(t *timeTimer, callbacks bool) bool {
 		return false
 	}
 	n := t.timer.pausedNode
-	if rcKept(unsafe.Pointer(t), callbacks) || rcKept(unsafe.Pointer(c), callbacks) || n != nil && rcKept(unsafe.Pointer(n), callbacks) {
-		return false
-	}
 	// The channel is in t.timer.arg and, unless the program changed it, in C.
 	inner := uintptr(1)
 	if t.c == unsafe.Pointer(c) {
@@ -662,7 +659,11 @@ func rcTimerUnused(t *timeTimer, callbacks bool) bool {
 			inner++
 		}
 	}
-	return rcRefs(unsafe.Pointer(t)) == inner
+	if rcRefs(unsafe.Pointer(t)) != inner {
+		return false
+	}
+	// Registrations are looked up last, as that walks their lists.
+	return !rcKept(unsafe.Pointer(t), callbacks) && !rcKept(unsafe.Pointer(c), callbacks) && (n == nil || !rcKept(unsafe.Pointer(n), callbacks))
 }
 
 // rcKept reports whether the timer collector must keep the object p points
