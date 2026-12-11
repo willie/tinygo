@@ -70,6 +70,12 @@ define internal ptr @main.indirect(ptr %p, ptr %context) {
 
 @main.fn = global ptr @main.indirect
 
+; It passes itself as an argument, so its address is taken.
+define internal ptr @main.passed(ptr %p, ptr %f, ptr %context) {
+  %r = call ptr @main.passed(ptr %p, ptr @main.passed, ptr undef)
+  ret ptr %p
+}
+
 ; C may call it, and C expects an owned result.
 define ptr @main.exported(ptr %p, ptr %context) {
   ret ptr %p

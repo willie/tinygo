@@ -166,6 +166,12 @@ func directOnly(fn llvm.Value) bool {
 		if use.IsACallInst().IsNil() || use.CalledValue() != fn {
 			return false
 		}
+		// A call may also pass fn as an argument.
+		for i := range use.OperandsCount() - 1 {
+			if use.Operand(i) == fn {
+				return false
+			}
+		}
 	}
 	return true
 }

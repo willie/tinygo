@@ -72,6 +72,19 @@ define internal ptr @main.indirect(ptr %p, ptr %context) {
   ret ptr %p
 }
 
+define internal ptr @main.passed(ptr %p, ptr %f, ptr %context) {
+  %rc.slot = alloca ptr, align 4
+  store ptr null, ptr %rc.slot, align 4
+  %r = call ptr @main.passed(ptr %p, ptr @main.passed, ptr null)
+  %rc.prev = load ptr, ptr %rc.slot, align 4
+  store ptr %r, ptr %rc.slot, align 4
+  call void @runtime.rcRelease(ptr %rc.prev, ptr undef)
+  call void @runtime.rcRetain(ptr %p, ptr undef)
+  %rc.held = load ptr, ptr %rc.slot, align 4
+  call void @runtime.rcRelease(ptr %rc.held, ptr undef)
+  ret ptr %p
+}
+
 define ptr @main.exported(ptr %p, ptr %context) {
   call void @runtime.rcRetain(ptr %p, ptr undef)
   ret ptr %p
