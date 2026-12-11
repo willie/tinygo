@@ -236,8 +236,9 @@ func (b *builder) createSelect(expr *ssa.Select) llvm.Value {
 		switch state.Dir {
 		case types.RecvOnly:
 			llvmType := b.getLLVMType(state.Chan.Type().Underlying().(*types.Chan).Elem())
-			if b.ReferenceCounting && b.targetData.TypeAllocSize(llvmType) != 0 {
-				// A shared buffer has no type, so each case receives into its own.
+			if b.ReferenceCounting && typeHasPointers(llvmType) {
+				// A shared buffer has no type, so each case with pointers
+				// receives into its own.
 				var slot llvm.Value
 				if b.isIndirectAggregate(llvmType) {
 					slot = b.createIndirectStorage(llvmType, "select.recvslot")
