@@ -501,6 +501,7 @@ func TestBuild(t *testing.T) {
 				runTestWithConfig("rc-unwind.go", t, opts, nil, nil)
 				opts.Scheduler = "tasks"
 				runTestWithConfig("rc-goroutines.go", t, opts, nil, nil)
+				runTestWithConfig("rc-cycles.go", t, opts, nil, nil)
 				runTestWithConfig("rc-goexit.go", t, opts, nil, nil)
 				opts.PanicUnwind = "none"
 				runTestWithConfig("rc-goexit.go", t, opts, nil, nil)

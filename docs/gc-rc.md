@@ -31,8 +31,8 @@ and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
 - An exported function always returns an owned reference to C.
 - A pointer from an object into itself is not counted, so such an object is
   freed normally. `strings.Builder` is one.
-- A cycle of two or more objects is never freed. Make one link a
-  `weak.Pointer` to break it.
+- A cycle of two or more objects is freed by the cycle collector, not when
+  its last outside reference goes. See "Cycles" below.
 - Finalizers and cleanups run on the goroutine that dropped the last
   reference, before the memory is reused. If the scheduler dropped it they
   run on a new goroutine, and a cleanup may then run after the reuse. A weak
@@ -50,29 +50,33 @@ needs `-scheduler=tasks`. See "Goroutines" below.
 
 ### Cycles
 
-Cycles in the standard library leak. Found so far:
+Objects that only refer to each other keep their counts above zero. A cycle
+collector frees them: it takes away from each count the references from
+other heap objects, marks what the remaining references reach, and frees the
+rest. It needs no roots, since references from stacks and globals are what
+remains. It runs from `runtime.GC` and before an allocation that does not fit
+grows the heap, and the heap grows unless half of it is then free. Each run
+walks the whole heap a few times.
 
-| Package | Cycle |
-| --- | --- |
-| `container/list` | elements point to each other and to the list |
-| `container/ring` | the ring |
-| `text/template/parse` | each node points to its tree, the tree to its nodes |
-| `text/template` | template, shared state, name map, template |
-
-Parsing one small template leaves 46 objects. Setting `Tree.Root` to nil
-before dropping the tree leaves none. Nobody has gone through the rest of
-the standard library for cycles.
+A cycle with a finalizer is kept, as in Go. A cycle that holds the only
+reference to an object with a finalizer is freed, and the finalizer runs.
+When an allocation runs the collector it runs no user code: it also keeps a
+cycle with a cleanup or a weak pointer, and a cycle that holds the only
+reference to an object with any of the three. `runtime.GC` frees those. Finding
+the cycles that lead to such an object takes up to eight more passes over the
+heap; past that, that collection frees nothing. The collector does nothing
+while an object waits to be freed, for example while a finalizer runs or
+blocks.
 
 A timer with a channel (`After`, `NewTimer`, `NewTicker`) and its channel
-point to each other. The runtime keeps a list of these timers and frees one
-once nothing else refers to it, its channel or its paused node. It walks the
-list from `runtime.GC`, when the number of such timers has doubled since the
-last walk, and before an allocation that does not fit grows the heap. Each
-walk counts as a collection, so `sync.Pool` drops its items. A timer waiting
-in the timer queue, or one with a receive blocked on it, is kept. So is one
-with a finalizer, as in Go a cycle with a finalizer is. Only `runtime.GC`
-frees a timer with a cleanup or a weak pointer, so the other walks run no
-user code.
+point to each other. Before the cycle collector, the runtime also walks a
+list of these timers, from `runtime.GC`, when their number has doubled since
+the last walk, and before the heap grows. Each walk counts as a collection,
+so `sync.Pool` drops its items.
+
+Run over 350 Go files with `go/format` and 300 Markdown files with goldmark,
+both of which build cycles in every syntax tree, the live heap stays flat
+across rounds and the output matches Go's.
 
 ### Panics
 
@@ -185,11 +189,10 @@ This is a judgment, not a measurement.
 The language does not change. A program compiles as before. What changes is
 behavior Go leaves to the collector:
 
-- **Cycles leak.** Go code is written on the assumption that they do not.
-  Parent and child links, caches and observer lists are everywhere, in the
-  standard library too. A drop-in replacement for the collector would need a
-  backup cycle collector, as CPython and Nim's ORC have. This branch has
-  none, apart from the one for timers.
+- **Cycles wait for the cycle collector.** Go code builds them freely:
+  parent and child links, closures that refer to their owner, observer
+  lists. They are freed when the heap fills or at `runtime.GC`, as CPython
+  and Nim's ORC do, not when the last outside reference goes.
 - **Destruction is deterministic.** Finalizers and cleanups run at a known
   point on a known goroutine. Memory use follows the program instead of the
   collector's pacing, and there are no collection pauses.
@@ -210,8 +213,7 @@ microcontrollers, wasm modules, and Go libraries called from C, Swift or
 Rust. There, predictable frees matter more than throughput.
 
 It does not fit the standard `go` toolchain. Programs built with it run many
-goroutines on many cores and create cycles freely, and they rely on the
-garbage collector for both.
+goroutines on many cores, which counting would have to do with atomic counts.
 
 ## Where the work is
 

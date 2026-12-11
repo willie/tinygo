@@ -24,6 +24,8 @@ func rcTimerAdded(t *timeTimer) {}
 
 func rcCollectTimers(callbacks bool) {}
 
+func rcCollectCycles(callbacks bool) {}
+
 func rcUnwind(keep uintptr) {}
 
 func rcCheckUnwind(frame *deferFrame, message interface{}, state panicState) {}

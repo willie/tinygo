@@ -555,7 +555,13 @@ func alloc(size uintptr, layout unsafe.Pointer) unsafe.Pointer {
 			ranGC = true
 			gcLock.Unlock()
 			rcCollectTimers(false)
+			rcCollectCycles(false)
 			gcLock.Lock()
+			// As below, keep at least half the heap free.
+			free, _ := freeRangeStats(false)
+			if free*bytesPerBlock < (uintptr(metadataStart)-heapStart)/2 {
+				growHeap()
+			}
 			continue
 		}
 		if !ranGC && gcInhibit == 0 && !rcEnabled {
@@ -712,6 +718,7 @@ func GC() {
 	if rcEnabled {
 		// Marking would overwrite the counts in objHeader.next.
 		rcCollectTimers(true)
+		rcCollectCycles(true)
 		return
 	}
 	gcLock.Lock()

@@ -1,0 +1,12 @@
+pairs 10 left behind 0
+closures 10 left behind 0
+trees 1 left behind 0
+kept 49995364 left behind 0
+finalizers 0 left behind 3
+weak 1 left behind 0
+pressure 1 left behind 0
+stopped 1 left behind 0
+owners 5 left behind 0
+alloc cleanups 105 left behind 0
+timers 1 left behind 0
+weak only 1 left behind 0

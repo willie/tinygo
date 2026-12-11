@@ -310,8 +310,10 @@ func scanFinalizers() {
 	}
 }
 
+// The list keeps an entry through next. prev is an integer, so that under
+// -gc=rc the only reference to an entry is the one that holds it.
 type cleanupEntry struct {
-	prev   *cleanupEntry
+	prev   uintptr
 	next   *cleanupEntry
 	obj    uintptr
 	fn     func()
@@ -328,7 +330,7 @@ func assertCleanupTable() {
 	var count uintptr
 	var prev *cleanupEntry
 	for n := cleanups; n != nil; n = n.next {
-		if n.prev != prev || !n.listed {
+		if n.prev != uintptr(unsafe.Pointer(prev)) || !n.listed {
 			runtimeFatal("gc: corrupt cleanup list")
 		}
 		count++
@@ -355,7 +357,7 @@ func registerCleanup(ptr unsafe.Pointer, fn func()) Cleanup {
 	}
 	entry.next = cleanups
 	if cleanups != nil {
-		cleanups.prev = entry
+		cleanups.prev = uintptr(unsafe.Pointer(entry))
 	}
 	cleanups = entry
 	entry.listed = true
@@ -375,15 +377,15 @@ func stopCleanup(entry *cleanupEntry) {
 	gcLock.Lock()
 	listed := entry.listed
 	if listed {
-		if entry.prev != nil {
-			entry.prev.next = entry.next
+		if entry.prev != 0 {
+			(*cleanupEntry)(unsafe.Pointer(entry.prev)).next = entry.next
 		} else {
 			cleanups = entry.next
 		}
 		if entry.next != nil {
 			entry.next.prev = entry.prev
 		}
-		entry.prev = nil
+		entry.prev = 0
 		entry.next = nil
 		entry.listed = false
 		numCleanups--
@@ -406,15 +408,15 @@ func scanCleanups() {
 	for n := cleanups; n != nil; {
 		next := n.next
 		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead().state() != blockStateMark {
-			if n.prev != nil {
-				n.prev.next = next
+			if n.prev != 0 {
+				(*cleanupEntry)(unsafe.Pointer(n.prev)).next = next
 			} else {
 				cleanups = next
 			}
 			if next != nil {
 				next.prev = n.prev
 			}
-			n.prev = nil
+			n.prev = 0
 			n.listed = false
 			numCleanups--
 			n.next = cleanupPending
