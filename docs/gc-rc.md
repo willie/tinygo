@@ -176,9 +176,6 @@ behavior Go leaves to the collector:
 - **C interop gets simpler.** Objects do not move and C can hold a
   reference, so the cgo rules against keeping Go pointers are not needed.
 
-Reference counting is not a garbage collector. Nothing scans memory, and
-nothing finds garbage that the counts miss.
-
 It fits small programs that run on one thread, which is what TinyGo builds:
 microcontrollers, wasm modules, and Go libraries called from C, Swift or
 Rust. There, predictable frees matter more than throughput.
