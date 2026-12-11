@@ -146,6 +146,16 @@ Open:
   again.
 - **Memory.** The table that finds an object from an interior pointer takes
   about 0.8% of the heap.
+- **Counting.** Most retains and releases that cancel out span a call that
+  may free and at run time does not: a call through a function pointer, a
+  pointer store, `sliceAppend` or `destroyDeferFrame`. Two passes that
+  remove pairs cut the count changes by 1 to 2% with no change in time. They
+  are on the branches `rc-exp-pair-pass` (pairs left in one block after
+  inlining) and `rc-exp-releasing` (allocation and type assertions free
+  nothing a caller holds).
+- **Header lookup** is the largest cost in `go/format` and goldmark. The
+  header is in the object's last block, often on another cache line than
+  the start the program reads.
 
 ## Not tested
 
@@ -229,5 +239,6 @@ goroutines on many cores, which counting would have to do with atomic counts.
 ## Where the work is
 
 - TinyGo: branch `rc-pass` of [willie/tinygo](https://github.com/willie/tinygo).
-  There is no pull request against tinygo-org/tinygo.
+  There is no pull request against tinygo-org/tinygo. Branches
+  `rc-exp-*` hold experiments that did not pay off.
 - Objective-C bridge: [willie/goobjc](https://github.com/willie/goobjc).
