@@ -551,6 +551,13 @@ func alloc(size uintptr, layout unsafe.Pointer) unsafe.Pointer {
 			break
 		}
 
+		if !ranGC && gcInhibit == 0 && rcEnabled {
+			ranGC = true
+			gcLock.Unlock()
+			rcCollectTimers(false)
+			gcLock.Lock()
+			continue
+		}
 		if !ranGC && gcInhibit == 0 && !rcEnabled {
 			// Run the collector and try again.
 			freeBytes := runGC()
@@ -703,7 +710,9 @@ func freeTaskStack(addr uintptr) {
 // GC performs a garbage collection cycle.
 func GC() {
 	if rcEnabled {
-		return // marking would overwrite the counts in objHeader.next
+		// Marking would overwrite the counts in objHeader.next.
+		rcCollectTimers(true)
+		return
 	}
 	gcLock.Lock()
 	runGC()

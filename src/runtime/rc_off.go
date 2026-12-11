@@ -19,3 +19,7 @@ func rcMemmove(dst, src unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
 func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
 	memzero(dst, n)
 }
+
+func rcTimerAdded(t *timeTimer) {}
+
+func rcCollectTimers(callbacks bool) {}

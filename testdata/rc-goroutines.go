@@ -7,7 +7,9 @@ import (
 	"iter"
 	"runtime"
 	"sync"
+	"time"
 	"unsafe"
+	"weak"
 )
 
 type node struct {
@@ -171,6 +173,149 @@ func large() int {
 	}
 }
 
+// timers drops timers and their channels in each way a program can, and
+// keeps one side alive across runtime.GC to check the other is not freed.
+func timers() int {
+	total := 0
+	// A timeout that loses the select.
+	ready := make(chan int, 1)
+	ready <- 1
+	select {
+	case n := <-ready:
+		total += n
+	case <-time.After(time.Hour):
+	}
+	// A timer that fires, and one that is stopped.
+	<-time.After(time.Millisecond)
+	total++
+	if time.NewTimer(time.Hour).Stop() {
+		total++
+	}
+	// A ticker.
+	tick := time.NewTicker(time.Millisecond)
+	<-tick.C
+	tick.Stop()
+	total++
+	// Only the channel is kept.
+	after := time.After(time.Millisecond)
+	runtime.GC()
+	<-after
+	total++
+	// Only the timer is kept.
+	timer := time.NewTimer(time.Millisecond)
+	runtime.GC()
+	<-timer.C
+	timer.Reset(time.Millisecond)
+	runtime.GC()
+	<-timer.C
+	total++
+	return total
+}
+
+// dropTimers makes timers that nothing refers to once it returns.
+//
+//go:noinline
+func dropTimers() {
+	var timers []*time.Timer
+	for i := range 300 {
+		timers = append(timers, time.NewTimer(time.Hour))
+		timers[i].Stop()
+	}
+}
+
+// pressure checks that an allocation that does not fit frees dropped timers
+// before the heap grows.
+func pressure() int {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before := m.HeapInuse
+	dropTimers()
+	runtime.ReadMemStats(&m)
+	dropped := m.HeapInuse - before
+	size := m.HeapSys - m.HeapInuse + 4096
+	buf := make([]byte, size)
+	runtime.ReadMemStats(&m)
+	if m.HeapInuse-uint64(len(buf)) > before+dropped/2 {
+		return 0
+	}
+	return 1
+}
+
+var finalized *time.Timer
+
+// finalizedTimer drops a timer with a finalizer that keeps it.
+//
+//go:noinline
+func finalizedTimer() {
+	t := time.NewTimer(time.Hour)
+	runtime.SetFinalizer(t, func(t *time.Timer) { finalized = t })
+}
+
+// finalizers checks that a timer a finalizer keeps still works.
+func finalizers() int {
+	finalizedTimer()
+	runtime.GC()
+	if finalized != nil {
+		finalized.Reset(time.Millisecond)
+		<-finalized.C
+		finalized = nil
+	}
+	return 1
+}
+
+var cleaned int
+
+// cleanedTimers drops timers with cleanups in heap memory that the finalizer
+// bitmap did not cover when the bitmap was made.
+//
+//go:noinline
+func cleanedTimers() {
+	grow := make([][]byte, 64)
+	for i := range grow {
+		grow[i] = make([]byte, 64<<10)
+	}
+	for range 100 {
+		t := time.NewTimer(time.Hour)
+		runtime.AddCleanup(t, func(int) { cleaned++ }, 0)
+	}
+}
+
+// cleanups checks that timers with cleanups are freed, after a finalizer.
+func cleanups() int {
+	cleaned = 0
+	cleanedTimers()
+	runtime.GC()
+	return cleaned
+}
+
+var (
+	weakTimer weak.Pointer[time.Timer]
+	weakSeen  *time.Timer
+)
+
+// weakTimers drops a running timer with a weak pointer to it, and a stopped
+// one whose cleanup reads that weak pointer.
+//
+//go:noinline
+func weakTimers() {
+	stopped := time.NewTimer(time.Hour)
+	stopped.Stop()
+	runtime.AddCleanup(stopped, func(int) { weakSeen = weakTimer.Value() }, 0)
+	running := time.NewTimer(time.Hour)
+	weakTimer = weak.Make(running)
+}
+
+// weaks checks that a cleanup cannot reach a timer the same pass frees.
+func weaks() int {
+	weakTimers()
+	runtime.GC()
+	if weakSeen != nil {
+		weakSeen = nil
+		return 0
+	}
+	return 1
+}
+
 // closures captures a pointer in a goroutine that outlives its creator.
 func closures() int {
 	result := make(chan int)
@@ -203,12 +348,14 @@ func panics() int {
 }
 
 // live counts heap objects once every other goroutine has exited. The
-// scheduler frees an exited goroutine when it is back from it.
+// scheduler frees an exited goroutine when it is back from it, and
+// runtime.GC frees timers that only their own channels refer to.
 func live() uint64 {
 	for runtime.NumGoroutine() > 1 {
 		runtime.Gosched()
 	}
 	runtime.Gosched()
+	runtime.GC()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	return m.HeapObjects
@@ -226,6 +373,11 @@ func main() {
 		{"integers", integers},
 		{"pulls", pulls},
 		{"large", large},
+		{"timers", timers},
+		{"pressure", pressure},
+		{"finalizers", finalizers},
+		{"cleanups", cleanups},
+		{"weaks", weaks},
 		{"closures", closures},
 		{"panics", panics},
 	}

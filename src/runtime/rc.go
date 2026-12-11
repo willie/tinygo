@@ -568,3 +568,123 @@ func rcFinalize(h *objHeader) bool {
 	}
 	return false
 }
+
+// A timer with a channel and the channel point to each other, and to the
+// paused node of the timer. rcCollectTimers frees such a group once nothing
+// else refers to it. It runs from runtime.GC, when the number of these timers
+// has doubled since the last run, and before an allocation grows the heap.
+var (
+	rcTimerList  uintptr // *timeTimer, linked through timer.rcNext
+	rcTimerCount int
+	rcTimerLimit int
+)
+
+// rcTimerAdded registers a timer that has a channel.
+func rcTimerAdded(t *timeTimer) {
+	t.timer.rcNext = rcTimerList
+	rcTimerList = uintptr(unsafe.Pointer(t))
+	rcTimerCount++
+	if rcTimerCount >= rcTimerLimit {
+		rcCollectTimers(false)
+	}
+}
+
+// rcCollectTimers frees the timers that only their channel and paused node
+// refer to, together with the channel and the node. Without callbacks it
+// keeps a group that has a finalizer, cleanup or weak pointer, so it runs no
+// user code. It counts as a collection, so pools drop their items.
+func rcCollectTimers(callbacks bool) {
+	gcLock.Lock()
+	gcNumGC++
+	gcLock.Unlock()
+	mask := lockTimers()
+	ageTimerNodes()
+	unlockTimers(mask)
+	// Every group is cut apart before anything is freed, so its weak
+	// pointers are cleared before any cleanup runs.
+	freeing := rcFreeing
+	rcFreeing = true
+	for p := &rcTimerList; *p != 0; {
+		t := (*timeTimer)(unsafe.Pointer(*p))
+		if !rcTimerUnused(t, callbacks) {
+			p = &t.timer.rcNext
+			continue
+		}
+		*p = t.timer.rcNext
+		rcTimerCount--
+		if n := t.timer.pausedNode; n != nil {
+			t.timer.pausedNode = nil
+			if n.timer == &t.timer {
+				n.timer = nil
+				rcRelease(unsafe.Pointer(t))
+			}
+			rcRelease(unsafe.Pointer(n))
+		}
+		(*channel)(t.c).timer = nil
+		rcRelease(unsafe.Pointer(t))
+	}
+	rcFreeing = freeing
+	rcTimerLimit = max(2*rcTimerCount, 16)
+	rcDrain()
+}
+
+// rcTimerUnused reports whether every reference to t, its channel and its
+// paused node comes from one of the three, and the group may be freed.
+func rcTimerUnused(t *timeTimer, callbacks bool) bool {
+	if t.timer.node != nil || t.timer.blocked != 0 {
+		return false // waiting in a timer heap, or a receive waits for it
+	}
+	c := (*channel)(t.c)
+	if c == nil || c.timer != &t.timer {
+		return false
+	}
+	n := t.timer.pausedNode
+	if rcKept(unsafe.Pointer(t), callbacks) || rcKept(unsafe.Pointer(c), callbacks) || n != nil && rcKept(unsafe.Pointer(n), callbacks) {
+		return false
+	}
+	// The channel is in t.c and, for the callback, in t.timer.arg.
+	inner := uintptr(1)
+	if (*[2]unsafe.Pointer)(unsafe.Pointer(&t.timer.arg))[1] == unsafe.Pointer(c) {
+		inner++
+	}
+	if rcRefs(unsafe.Pointer(c)) != inner {
+		return false
+	}
+	// The timer is in c.timer and in the timer field of its paused node.
+	inner = 1
+	if n != nil {
+		if rcRefs(unsafe.Pointer(n)) != 1 {
+			return false
+		}
+		if n.timer == &t.timer {
+			inner++
+		}
+	}
+	return rcRefs(unsafe.Pointer(t)) == inner
+}
+
+// rcKept reports whether the timer collector must keep the object p points
+// into. A finalizer could keep a group whose links are cut, as in Go a cycle
+// with a finalizer is kept. Without callbacks, a cleanup or weak pointer,
+// which share the finalizer bit, keeps it too.
+func rcKept(p unsafe.Pointer, callbacks bool) bool {
+	head := blockFromAddr(uintptr(p)).findHead()
+	i := finalizerBitIndex(head.address())
+	if i/8 >= uintptr(len(finalizerBits)) || finalizerBits[i/8]&(1<<(i%8)) == 0 {
+		return false // a bit is set only where the bitmap covers the heap
+	}
+	if !callbacks {
+		return true
+	}
+	for n := finalizers; n != nil; n = n.next {
+		if blockFromAddr(decodeFinalizerPtr(n.obj)).findHead() == head {
+			return true
+		}
+	}
+	return false
+}
+
+// rcRefs returns the number of references to the live object p points into.
+func rcRefs(p unsafe.Pointer) uintptr {
+	return rcCounted(p).next + 1
+}

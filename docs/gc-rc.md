@@ -55,11 +55,21 @@ Cycles in the standard library leak. Found so far:
 | `container/ring` | the ring |
 | `text/template/parse` | each node points to its tree, the tree to its nodes |
 | `text/template` | template, shared state, name map, template |
-| `time` | a timer with a channel (`After`, `NewTimer`, `NewTicker`) and the channel |
 
 Parsing one small template leaves 46 objects. Setting `Tree.Root` to nil
 before dropping the tree leaves none. Nobody has gone through the rest of
 the standard library for cycles.
+
+A timer with a channel (`After`, `NewTimer`, `NewTicker`) and its channel
+point to each other. The runtime keeps a list of these timers and frees one
+once nothing else refers to it, its channel or its paused node. It walks the
+list from `runtime.GC`, when the number of such timers has doubled since the
+last walk, and before an allocation that does not fit grows the heap. Each
+walk counts as a collection, so `sync.Pool` drops its items. A timer waiting
+in the timer queue, or one with a receive blocked on it, is kept. So is one
+with a finalizer, as in Go a cycle with a finalizer is. Only `runtime.GC`
+frees a timer with a cleanup or a weak pointer, so the other walks run no
+user code.
 
 ### Panics
 
@@ -175,7 +185,7 @@ behavior Go leaves to the collector:
   Parent and child links, caches and observer lists are everywhere, in the
   standard library too. A drop-in replacement for the collector would need a
   backup cycle collector, as CPython and Nim's ORC have. This branch has
-  none.
+  none, apart from the one for timers.
 - **Destruction is deterministic.** Finalizers and cleanups run at a known
   point on a known goroutine. Memory use follows the program instead of the
   collector's pacing, and there are no collection pauses.

@@ -28,6 +28,9 @@ type timer struct {
 
 	// node is the node of this timer that is waiting in a timer heap, if any.
 	node *timerNode
+
+	// rcNext links the timers with a channel, for rcCollectTimers.
+	rcNext uintptr
 }
 
 func (tim *timer) callCallback(delta int64) {
@@ -69,6 +72,7 @@ func newTimer(when, period int64, f func(arg any, seq uintptr, delta int64), arg
 	if c != nil {
 		timerChannelsEnabled.Store(1)
 		(*channel)(c).timer = &tim.timer
+		rcTimerAdded(tim)
 	}
 	scheduleLog("new timer")
 	node := newTimerNode()
