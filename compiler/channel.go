@@ -71,6 +71,9 @@ func (b *builder) createChanRecv(unop *ssa.UnOp) llvm.Value {
 	channelOpAlloca, channelOpAllocaSize := b.createTemporaryAlloca(channelOp, "chan.op")
 
 	// Do the receive.
+	if result.temporary {
+		b.clearReceiveSlot(valueType, result.valuePtr)
+	}
 	commaOk := b.createRuntimeCall("chanRecv", []llvm.Value{ch, result.valuePtr, channelOpAlloca}, "")
 	received := result.finish(b, commaOk, "chan.received")
 	b.emitLifetimeEnd(channelOpAlloca, channelOpAllocaSize)
@@ -127,6 +130,7 @@ func (b *builder) createNonBlockingSelect(expr *ssa.Select) llvm.Value {
 				"select.recvbuf",
 			)
 			runtimeRecvbuf = recvbuf
+			b.clearReceiveSlot(valueType, recvbuf)
 		}
 		results := b.createRuntimeCall(
 			"chanTryRecv",
@@ -223,7 +227,7 @@ func (b *builder) createSelect(expr *ssa.Select) llvm.Value {
 	// determine the receive buffer size and alignment.
 	recvbufSize := uint64(0)
 	recvbufAlign := 0
-	var selectStates []llvm.Value
+	var selectStates, recvSlots []llvm.Value
 	chanSelectStateType := b.getLLVMRuntimeType("chanSelectState")
 	for _, state := range expr.States {
 		ch := b.getValue(state.Chan, state.Pos)
@@ -231,8 +235,17 @@ func (b *builder) createSelect(expr *ssa.Select) llvm.Value {
 		selectState = b.CreateInsertValue(selectState, ch, 0, "")
 		switch state.Dir {
 		case types.RecvOnly:
-			// Make sure the receive buffer is big enough and has the correct alignment.
 			llvmType := b.getLLVMType(state.Chan.Type().Underlying().(*types.Chan).Elem())
+			if b.ReferenceCounting && b.targetData.TypeAllocSize(llvmType) != 0 {
+				// A shared buffer has no type, so each case receives into its own.
+				slot, _ := b.createTemporaryAlloca(llvmType, "select.recvslot")
+				b.clearReceiveSlot(llvmType, slot)
+				selectState = b.CreateInsertValue(selectState, slot, 2, "")
+				recvSlots = append(recvSlots, slot)
+				break
+			}
+			recvSlots = append(recvSlots, llvm.Value{})
+			// Make sure the receive buffer is big enough and has the correct alignment.
 			if size := b.targetData.TypeAllocSize(llvmType); size > recvbufSize {
 				recvbufSize = size
 			}
@@ -322,6 +335,12 @@ func (b *builder) createSelect(expr *ssa.Select) llvm.Value {
 		b.selectRecvBuf = make(map[*ssa.Select]llvm.Value)
 	}
 	b.selectRecvBuf[expr] = recvbuf
+	if b.ReferenceCounting {
+		if b.selectRecvSlots == nil {
+			b.selectRecvSlots = make(map[*ssa.Select][]llvm.Value)
+		}
+		b.selectRecvSlots[expr] = recvSlots
+	}
 
 	return results
 }
@@ -350,6 +369,9 @@ func (b *builder) getChanSelectResult(expr *ssa.Extract) llvm.Value {
 		// receive can proceed at a time) so we'll get that alloca, bitcast
 		// it to the correct type, and dereference it.
 		recvbuf := b.selectRecvBuf[expr.Tuple.(*ssa.Select)]
+		if slots := b.selectRecvSlots[expr.Tuple.(*ssa.Select)]; slots != nil && !slots[expr.Index-2].IsNil() {
+			recvbuf = slots[expr.Index-2]
+		}
 		return b.loadFromStorage(recvbuf, expr.Type(), "select.received")
 	}
 }
@@ -363,4 +385,12 @@ func (b *builder) getSelectSendStorage(value ssa.Value) llvm.Value {
 	ptr := llvmutil.CreateEntryBlockAlloca(b.Builder, typ, "select.send.value")
 	b.CreateStore(llvmValue, ptr)
 	return ptr
+}
+
+// clearReceiveSlot stores the zero value into a stack slot that the runtime
+// receives into. With -gc=rc the store releases what an earlier receive left.
+func (b *builder) clearReceiveSlot(typ llvm.Type, slot llvm.Value) {
+	if b.ReferenceCounting {
+		b.CreateStore(llvm.ConstNull(typ), slot)
+	}
 }

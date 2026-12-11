@@ -220,4 +220,14 @@ define void @main.pointers(ptr %p, ptr %f, ptr %g, ptr %context) {
   ret void
 }
 
+; The alloca moves to the start of the entry block, ahead of the counting code
+; inserted for the store, so that it stays a fixed-size alloca.
+define void @main.late(ptr %p, ptr %q, ptr %context) {
+  store ptr %q, ptr %p, align 4
+  %slot = alloca ptr, align 4
+  store ptr %q, ptr %slot, align 4
+  call void @external(ptr %slot)
+  ret void
+}
+
 attributes #0 = { "tinygo-norc" }

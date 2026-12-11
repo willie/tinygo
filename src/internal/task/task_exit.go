@@ -36,6 +36,14 @@ func CoroExit(next *Task) {
 }
 
 func exit(goexit bool, next *Task) {
+	finishTask(goexit, next)
+	exitPause()
+	runtimeFatal("unreachable")
+}
+
+// finishTask does the bookkeeping for a task that exits. It returns, so with
+// -gc=rc it releases the references it held.
+func finishTask(goexit bool, next *Task) {
 	t := Current()
 	if hasReleasableStack {
 		t.Exited = true
@@ -58,8 +66,4 @@ func exit(goexit bool, next *Task) {
 	if next != nil {
 		scheduleTaskNoWake(next)
 	}
-
-	// TODO: explicitly free the stack after switching back to the scheduler.
-	Pause()
-	runtimeFatal("unreachable")
 }

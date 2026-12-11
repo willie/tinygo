@@ -144,6 +144,11 @@ func Pause() {
 	currentTask.state.unwind()
 }
 
+// exitPause leaves a task that has exited for good.
+func exitPause() {
+	Pause()
+}
+
 // PanicUnwind starts an Asyncify unwind without pausing the task. A defer
 // frame stops the unwind before it reaches the scheduler.
 //

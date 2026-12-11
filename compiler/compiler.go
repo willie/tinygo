@@ -228,6 +228,7 @@ type builder struct {
 	deferClosureFuncs  map[*ssa.Function]int
 	deferExprFuncs     map[ssa.Value]int
 	selectRecvBuf      map[*ssa.Select]llvm.Value
+	selectRecvSlots    map[*ssa.Select][]llvm.Value
 	deferBuiltinFuncs  map[ssa.Value]deferBuiltin
 	runningDefers      bool
 	loweringBody       bool

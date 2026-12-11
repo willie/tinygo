@@ -87,9 +87,9 @@ func Optimize(mod llvm.Module, config *compileopts.Config) []error {
 	}
 
 	if config.GC() == "rc" {
-		// Goroutine start does not pass on references yet.
-		if config.Scheduler() != "none" {
-			return []error{errors.New("-gc=rc requires -scheduler=none")}
+		// Counts are not atomic, and Asyncify unwinds frames without releasing.
+		if config.Scheduler() != "none" && config.Scheduler() != "tasks" {
+			return []error{errors.New("-gc=rc requires -scheduler=none or -scheduler=tasks")}
 		}
 		// Count references before LLVM rewrites pointer loads and stores.
 		if errs := InsertReferenceCounts(mod); len(errs) != 0 {

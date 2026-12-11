@@ -487,7 +487,7 @@ func TestBuild(t *testing.T) {
 			}
 		})
 
-		// Reference counting frees what each case in rc.go allocates.
+		// Reference counting frees what each case in the rc tests allocates.
 		for _, opt := range []string{"0", "2"} {
 			t.Run("opt="+opt+"-rc", func(t *testing.T) {
 				t.Parallel()
@@ -498,6 +498,8 @@ func TestBuild(t *testing.T) {
 				opts.Tags = []string{"rcdebug"}
 				runTestWithConfig("rc.go", t, opts, nil, nil)
 				runTestWithConfig("rc-cgo/", t, opts, nil, nil)
+				opts.Scheduler = "tasks"
+				runTestWithConfig("rc-goroutines.go", t, opts, nil, nil)
 			})
 		}
 

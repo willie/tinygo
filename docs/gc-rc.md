@@ -8,13 +8,13 @@ header.
 
     tinygo build -gc=rc -scheduler=none -o app ./cmd/app
     tinygo build -gc=rc -scheduler=none -buildmode=c-archive -o libfoo.a ./foo
-    tinygo run -gc=rc -scheduler=none -tags rcdebug main.go
+    tinygo run -gc=rc -scheduler=tasks -tags rcdebug main.go
 
 `-tags rcdebug` makes a bad count or a use of freed memory a fatal error.
 
 The compiler pass is `transform/rc.go`. The runtime is `src/runtime/rc.go`
 and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
-`testdata/rc-cgo` and `testdata/c-archive`.
+`testdata/rc-goroutines.go`, `testdata/rc-cgo` and `testdata/c-archive`.
 
 ## Rules a program sees
 
@@ -41,9 +41,9 @@ and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
 
 ### Goroutines
 
-`-gc=rc` requires `-scheduler=none`. `go` statements, channels that block,
-and `tinygo test` (the testing package starts goroutines) do not work. See
-"Goroutines" below for what adding them takes.
+`-gc=rc` works with `-scheduler=none` and `-scheduler=tasks`. It rejects
+`asyncify` (the default on wasm), `threads` and `cores`. `tinygo test`
+needs `-scheduler=tasks`. See "Goroutines" below.
 
 ### Cycles
 
@@ -55,6 +55,7 @@ Cycles in the standard library leak. Found so far:
 | `container/ring` | the ring |
 | `text/template/parse` | each node points to its tree, the tree to its nodes |
 | `text/template` | template, shared state, name map, template |
+| `time` | a timer with a channel (`After`, `NewTimer`, `NewTicker`) and the channel |
 
 Parsing one small template leaves 46 objects. Setting `Tree.Root` to nil
 before dropping the tree leaves none. Nobody has gone through the rest of
@@ -123,25 +124,32 @@ Open:
 
 ## Goroutines
 
-None of this has been tried. It is what the design implies.
+**`tasks`.** One thread runs Go and switches only at known points, so counts
+stay plain integers.
 
-**Cooperative schedulers (`tasks`, `asyncify`).** One thread runs Go and
-switches only at known points, so counts stay plain integers. What needs
-work:
+- A `go` statement retains the goroutine's arguments. The goroutine releases
+  them when its function returns.
+- Stacks are pointer-free memory that is not counted. The stack of an exited
+  goroutine goes to a pool and is reused only as a stack, so a stale pointer
+  into it never reaches another object. Stacks never go back to the heap.
+- The last frames of an exiting goroutine never return, so they hold no
+  references.
+- A channel receive lands in a stack slot of the element type. The slot is
+  cleared before each receive, which releases what the last one left there.
 
-- The compiler's goroutine start code and the scheduler (`internal/task`,
-  channels, `sync`) have never been through the pass. They are counted like
-  user code, and each needs tests for leaks and early frees.
-- The pass rejects `invoke` instructions and has no path for a function that
-  never returns. A goroutine that ends by `runtime.Goexit` or a panic leaks
-  what its frames held.
+What is left:
+
+- A goroutine that ends by `runtime.Goexit` or a panic leaks what its frames
+  held. The pass has no path for a function that never returns.
 - A goroutine that blocks forever keeps everything its frames hold. The
   tracing collector has the same behavior.
-- Freeing is not reentrant today: `rcDrain` and the bulk operations set one
-  global flag while they run. A finalizer that blocks would switch
-  goroutines with the flag set, and every free on other goroutines would
-  wait for it. Finalizers need to run on their own goroutine, or the flag
-  needs to be per goroutine.
+- Freeing is not reentrant: `rcDrain` and the bulk operations set one global
+  flag while they run. A finalizer that blocks switches goroutines with the
+  flag set, and frees on other goroutines wait for it.
+
+**`asyncify`.** Rejected. A trial run leaked what the frames of exited
+goroutines held, which Asyncify unwinds and never rewinds, and hit a pointer
+to freed memory on a panic path in `testdata/channel.go`.
 
 **Threads and multiple cores (`threads`, `cores`).** This is a larger change:
 

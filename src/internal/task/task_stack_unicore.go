@@ -26,6 +26,18 @@ func Pause() {
 	currentTask.state.pause()
 }
 
+// exitedState receives the stack pointer of a task that exits.
+var exitedState state
+
+// exitPause leaves a task that has exited for good. Its frame is never
+// released, so with -gc=rc it must hold no reference to the task.
+func exitPause() {
+	if *currentTask.state.canaryPtr != stackCanary {
+		runtimeFatal("goroutine stack overflow")
+	}
+	exitedState.pause()
+}
+
 // Resume the task until it pauses or completes.
 // This may only be called from the scheduler.
 func (t *Task) Resume() {
@@ -34,4 +46,7 @@ func (t *Task) Resume() {
 	t.state.resume()
 	t.gcData.swap()
 	currentTask = nil
+	if t.Exited {
+		t.state.release()
+	}
 }

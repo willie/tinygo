@@ -152,11 +152,17 @@ func rcObject(addr uintptr) (*objHeader, gcBlock) {
 	return (*objHeader)(unsafe.Add(head.pointer(), bytesPerBlock-unsafe.Sizeof(objHeader{}))), head
 }
 
+// rcFreed reports whether addr points into free heap memory. Memory from
+// allocManual is not counted but is live, so a stale pointer into it passes.
+func rcFreed(addr uintptr) bool {
+	return isOnHeap(addr) && blockFromAddr(addr).state() == blockStateFree
+}
+
 // rcCounted is rcObject for a pointer that the compiler counts. Such a
 // pointer into free memory is a freed object or an integer in a pointer word.
 func rcCounted(p unsafe.Pointer) *objHeader {
 	h, _ := rcObject(uintptr(p))
-	if rcDebug && h == nil && isOnHeap(uintptr(p)) {
+	if rcDebug && h == nil && rcFreed(uintptr(p)) {
 		runtimeFatal("rc: pointer to free memory")
 	}
 	return h
@@ -217,7 +223,7 @@ func rcInObject(slot uintptr, head gcBlock) bool {
 // object that holds slot.
 func rcRetainAt(slot, p unsafe.Pointer) {
 	h, head := rcObject(uintptr(p))
-	if rcDebug && h == nil && isOnHeap(uintptr(p)) {
+	if rcDebug && h == nil && rcFreed(uintptr(p)) {
 		runtimeFatal("rc: pointer to free memory")
 	}
 	if h != nil && !rcInObject(uintptr(slot), head) {
@@ -228,7 +234,7 @@ func rcRetainAt(slot, p unsafe.Pointer) {
 // rcReleaseAt is rcRelease for the memory word at slot, which held p.
 func rcReleaseAt(slot, p unsafe.Pointer) {
 	h, head := rcObject(uintptr(p))
-	if rcDebug && h == nil && isOnHeap(uintptr(p)) {
+	if rcDebug && h == nil && rcFreed(uintptr(p)) {
 		runtimeFatal("rc: pointer to free memory")
 	}
 	if h != nil && !rcInObject(uintptr(slot), head) {

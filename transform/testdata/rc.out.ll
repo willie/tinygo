@@ -320,4 +320,21 @@ define void @main.pointers(ptr %p, ptr %f, ptr %g, ptr %context) {
   ret void
 }
 
+define void @main.late(ptr %p, ptr %q, ptr %context) {
+  %slot = alloca ptr, align 4
+  store ptr null, ptr %slot, align 4
+  call void @runtime.rcRetainAt(ptr %p, ptr %q, ptr undef)
+  %rc.old = load ptr, ptr %p, align 4
+  store ptr %q, ptr %p, align 4
+  call void @runtime.rcReleaseAt(ptr %p, ptr %rc.old, ptr undef)
+  call void @runtime.rcRetain(ptr %q, ptr undef)
+  %rc.old1 = load ptr, ptr %slot, align 4
+  store ptr %q, ptr %slot, align 4
+  call void @runtime.rcRelease(ptr %rc.old1, ptr undef)
+  call void @external(ptr %slot)
+  %rc.local = load ptr, ptr %slot, align 4
+  call void @runtime.rcRelease(ptr %rc.local, ptr undef)
+  ret void
+}
+
 attributes #0 = { "tinygo-norc" }

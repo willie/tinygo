@@ -48,6 +48,7 @@ type channel struct {
 	closed       bool
 	selectLocked bool
 	elementSize  uintptr
+	layout       uintptr // element layout, for -gc=rc
 	bufCap       uintptr // 'cap'
 	bufLen       uintptr // 'len'
 	bufHead      uintptr
@@ -138,6 +139,7 @@ type chanSelectState struct {
 func chanMake(elementSize uintptr, bufSize uintptr, elementLayout unsafe.Pointer) *channel {
 	return &channel{
 		elementSize: elementSize,
+		layout:      uintptr(elementLayout),
 		bufCap:      bufSize,
 		buf:         alloc(elementSize*bufSize, elementLayout),
 		synctest:    currentTaskSynctestBubble(),
@@ -256,7 +258,7 @@ func (ch *channel) trySend(value unsafe.Pointer) (sent, closed bool, wake *task.
 	// the value directly into the receiver.
 	if ch.bufLen == 0 {
 		if receiver := ch.receivers.pop(chanOperationOk); receiver != nil {
-			memcpy(receiver.value, value, ch.elementSize)
+			rcMemmove(receiver.value, value, ch.elementSize, unsafe.Pointer(ch.layout))
 			return true, false, receiver.task
 		}
 	}
@@ -350,7 +352,7 @@ func (ch *channel) tryRecv(value unsafe.Pointer) (received, ok bool, wake *task.
 	// If there is a sender, we can proceed with the channel operation
 	// immediately.
 	if sender := ch.senders.pop(chanOperationOk); sender != nil {
-		memcpy(value, sender.value, ch.elementSize)
+		rcMemmove(value, sender.value, ch.elementSize, unsafe.Pointer(ch.layout))
 		return true, true, sender.task
 	}
 

@@ -16,6 +16,11 @@ func Pause() {
 	PauseLocked()
 }
 
+// exitPause leaves a task that has exited for good.
+func exitPause() {
+	Pause()
+}
+
 // PauseLocked is the same as Pause, but must be called with the scheduler lock
 // already taken.
 func PauseLocked() {

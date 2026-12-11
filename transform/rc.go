@@ -288,7 +288,24 @@ func returnsParamPointer(fn llvm.Value) bool {
 func (p *rcPass) function(fn llvm.Value) error {
 	p.fn = fn
 	p.slots = nil
-	p.entryFirst = fn.EntryBasicBlock().FirstInstruction()
+
+	// Inlined counting calls split the entry block. An alloca left after one
+	// becomes dynamic, so fixed-size allocas move to the start first.
+	entry := fn.EntryBasicBlock()
+	var anchor llvm.Value
+	for _, inst := range slices.Collect(llvmutil.Instructions(entry)) {
+		isFixed := !inst.IsAAllocaInst().IsNil() && inst.Operand(0).IsConstant()
+		switch {
+		case anchor.IsNil() && !isFixed:
+			anchor = inst
+		case !anchor.IsNil() && isFixed:
+			p.builder.SetInsertPointBefore(anchor)
+			name := inst.Name()
+			inst.RemoveFromParentAsInstruction()
+			p.builder.InsertWithName(inst, name)
+		}
+	}
+	p.entryFirst = entry.FirstInstruction()
 
 	// Collect the instructions first so that inserted ones are not instrumented.
 	var allocas, loads, stores, calls, copies, clears, phis, rets, swaps, lifetimes []llvm.Value

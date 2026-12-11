@@ -114,6 +114,11 @@ func (b *builder) createGo(instr *ssa.Go) {
 	params = b.prependIndirectResult(instr.Call.Signature(), exported, params, "go.result")
 
 	paramBundle := b.emitPointerPack(params, instr.Pos())
+	if b.ReferenceCounting {
+		// The goroutine owns a reference to its arguments and releases it when done.
+		fnType, retain := b.getFunction(b.program.ImportedPackage("runtime").Members["rcRetain"].(*ssa.Function))
+		b.createCall(fnType, retain, []llvm.Value{paramBundle, b.dataPtrUndef}, "")
+	}
 	var stackSize llvm.Value
 	callee := b.createGoroutineStartWrapper(funcType, funcPtr, prefix, hasContext, false, instr.Pos())
 	if b.AutomaticStackSize {
@@ -389,6 +394,7 @@ func (c *context) createGoroutineStartWrapper(fnType llvm.Type, fn llvm.Value, p
 
 			// Create the call.
 			b.CreateCall(fnType, fn, params, "")
+			b.releaseGoroutineArgs(wrapper.Param(0))
 
 			if c.Scheduler == "asyncify" {
 				b.CreateCall(exitGoroutineType, exitGoroutine, []llvm.Value{
@@ -540,6 +546,7 @@ func (c *context) createGoroutineStartWrapper(fnType llvm.Type, fn llvm.Value, p
 
 		// Create the call.
 		b.CreateCall(fnType, fnPtr, params, "")
+		b.releaseGoroutineArgs(wrapper.Param(0))
 
 		if c.Scheduler == "asyncify" {
 			b.CreateCall(exitGoroutineType, exitGoroutine, []llvm.Value{
@@ -558,4 +565,13 @@ func (c *context) createGoroutineStartWrapper(fnType llvm.Type, fn llvm.Value, p
 
 	// Return a ptrtoint of the wrapper, not the function itself.
 	return llvm.ConstPtrToInt(wrapper, c.uintptrType)
+}
+
+// releaseGoroutineArgs drops the reference to its arguments that a goroutine
+// got from createGo, with -gc=rc.
+func (b *builder) releaseGoroutineArgs(args llvm.Value) {
+	if b.ReferenceCounting {
+		fnType, release := b.getFunction(b.program.ImportedPackage("runtime").Members["rcRelease"].(*ssa.Function))
+		b.CreateCall(fnType, release, []llvm.Value{args, b.dataPtrUndef}, "")
+	}
 }
