@@ -15,3 +15,12 @@ func TestReferenceCounts(t *testing.T) {
 		}
 	})
 }
+
+func TestReferenceCountFrames(t *testing.T) {
+	t.Parallel()
+	testTransform(t, "testdata/rc-frames", func(mod llvm.Module) {
+		for _, err := range transform.InsertReferenceCounts(mod) {
+			t.Error(err)
+		}
+	})
+}

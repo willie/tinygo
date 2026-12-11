@@ -23,3 +23,7 @@ func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
 func rcTimerAdded(t *timeTimer) {}
 
 func rcCollectTimers(callbacks bool) {}
+
+func rcUnwind(keep uintptr) {}
+
+func rcCheckUnwind(frame *deferFrame, message interface{}, state panicState) {}

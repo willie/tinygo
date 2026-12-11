@@ -10,9 +10,10 @@ const hasReleasableStack = true
 
 type stackData struct {
 	size uintptr
+	args unsafe.Pointer // the goroutine releases them when its function returns
 }
 
-func newStackData(size uintptr) stackData { return stackData{size} }
+func newStackData(size uintptr, args unsafe.Pointer) stackData { return stackData{size, args} }
 
 func newStack(size uintptr) unsafe.Pointer {
 	return runtime_allocManual(size)
@@ -27,3 +28,12 @@ func (s *state) release() {
 	s.canaryPtr = nil
 	releaseStack(base, s.stackData.size)
 }
+
+// releaseArgs releases the arguments of a goroutine that ends by Goexit,
+// which skips the release when its function returns.
+func (s *state) releaseArgs() {
+	runtime_rcRelease(s.stackData.args)
+}
+
+//go:linkname runtime_rcRelease runtime.rcRelease
+func runtime_rcRelease(p unsafe.Pointer)

@@ -43,6 +43,7 @@ type rcPass struct {
 	borrowed                            map[llvm.Value]bool        // functions that return a borrowed pointer
 	freeing                             map[llvm.Value]bool        // functions that may free an object, see findFreeing
 	pointed                             map[llvm.Type][]llvm.Value // functions a function pointer may call, by type
+	frames                              llvm.Value                 // chain of frames a panic releases, see linkFrame
 
 	// Per function.
 	fn         llvm.Value
@@ -65,6 +66,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 		copy:       mod.NamedFunction("runtime.rcCopy"),
 		clear:      mod.NamedFunction("runtime.rcClear"),
 		drain:      mod.NamedFunction("runtime.rcDrain"),
+		frames:     mod.NamedGlobal("internal/task.rcFrames"),
 		owned:      map[llvm.Value]bool{},
 	}
 	defer p.builder.Dispose()
@@ -308,6 +310,7 @@ func (p *rcPass) function(fn llvm.Value) error {
 	p.entryFirst = entry.FirstInstruction()
 
 	// Collect the instructions first so that inserted ones are not instrumented.
+	mayUnwind := false
 	var allocas, loads, stores, calls, copies, clears, phis, rets, swaps, lifetimes []llvm.Value
 	for bb := range llvmutil.BasicBlocks(fn) {
 		for inst := range llvmutil.Instructions(bb) {
@@ -346,6 +349,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 					continue
 				}
 				name := inst.CalledValue().Name()
+				if !strings.HasPrefix(name, "llvm.") {
+					mayUnwind = true // a panic is a call
+				}
 				switch {
 				case strings.HasPrefix(name, "llvm.lifetime."):
 					lifetimes = append(lifetimes, inst)
@@ -372,10 +378,6 @@ func (p *rcPass) function(fn llvm.Value) error {
 	// nothing. They stay live outside their lifetime markers, so those go.
 	for _, inst := range lifetimes {
 		inst.EraseFromParentAsInstruction()
-	}
-	type stackVar struct {
-		alloca llvm.Value
-		leaves []pointerLeaf
 	}
 	var stackVars []stackVar
 	for _, alloca := range allocas {
@@ -498,8 +500,20 @@ func (p *rcPass) function(fn llvm.Value) error {
 		p.call(p.drain)
 	}
 
+	var frame llvm.Value
+	if !p.frames.IsNil() && mayUnwind && (len(p.slots) != 0 || len(stackVars) != 0) {
+		var err error
+		if frame, err = p.linkFrame(stackVars); err != nil {
+			return err
+		}
+	}
+
 	for _, ret := range rets {
 		p.before(ret)
+		if !frame.IsNil() {
+			// Unlinked first, so a release that panics leaks the rest.
+			p.builder.CreateStore(p.builder.CreateLoad(p.ptrType, frame, "rc.prev"), p.frames)
+		}
 		if ret.OperandsCount() != 0 && !p.borrowed[fn] {
 			value := ret.Operand(0)
 			leaves, err := p.leaves(ret, value.Type())
@@ -520,6 +534,75 @@ func (p *rcPass) function(fn llvm.Value) error {
 		}
 	}
 	return nil
+}
+
+// stackVar is a stack variable with pointers that are counted.
+type stackVar struct {
+	alloca llvm.Value
+	leaves []pointerLeaf
+}
+
+// linkFrame links a record of what the function holds into its goroutine's
+// chain: prev, a func value that releases, hold slots, stack variable addresses.
+func (p *rcPass) linkFrame(vars []stackVar) (llvm.Value, error) {
+	entry := p.fn.EntryBasicBlock()
+	recType := llvm.ArrayType(p.ptrType, 3+len(p.slots)+len(vars))
+	p.before(entry.FirstInstruction())
+	frame := p.builder.CreateAlloca(recType, "rc.frame")
+	field := func(rec llvm.Value, i int) llvm.Value {
+		zero := llvm.ConstInt(p.ctx.Int32Type(), 0, false)
+		index := llvm.ConstInt(p.ctx.Int32Type(), uint64(i), false)
+		return p.builder.CreateInBoundsGEP(recType, rec, []llvm.Value{zero, index}, "")
+	}
+	geps := make([]llvm.Value, len(p.slots))
+	for i := range p.slots {
+		geps[i] = field(frame, 3+i)
+	}
+	// The builder is before the first slot, so slots go after the last use.
+	for i, slot := range p.slots {
+		slot.ReplaceAllUsesWith(geps[i])
+		slot.EraseFromParentAsInstruction()
+	}
+	p.slots = geps
+
+	unwindType := llvm.FunctionType(p.ctx.VoidType(), []llvm.Type{p.ptrType, p.ptrType}, false)
+	unwind := llvm.AddFunction(p.mod, p.fn.Name()+"$rcunwind", unwindType)
+	unwind.SetLinkage(llvm.InternalLinkage)
+	p.builder.SetInsertPointAtEnd(p.ctx.AddBasicBlock(unwind, "entry"))
+	p.builder.SetCurrentDebugLocation(0, 0, llvm.Metadata{}, llvm.Metadata{})
+	rec := unwind.Param(0)
+	for i := range p.slots {
+		p.call(p.release, p.builder.CreateLoad(p.ptrType, field(rec, 3+i), "rc.held"))
+	}
+	for j, v := range vars {
+		addr := p.builder.CreateLoad(p.ptrType, field(rec, 3+len(p.slots)+j), "rc.var")
+		for _, leaf := range v.leaves {
+			p.call(p.release, p.builder.CreateLoad(p.ptrType, p.address(addr, leaf), "rc.local"))
+		}
+	}
+	p.builder.CreateRetVoid()
+
+	// Only a call can unwind, so the record is linked before the first one.
+	earlier := map[llvm.Value]bool{}
+	link := entry.FirstInstruction()
+	for link.IsACallInst().IsNil() && !llvm.NextInstruction(link).IsNil() {
+		earlier[link] = true
+		link = llvm.NextInstruction(link)
+	}
+	for _, v := range vars {
+		if !earlier[v.alloca] {
+			return llvm.Value{}, errorAt(v.alloca, "-gc=rc: stack variable with pointers after a call")
+		}
+	}
+	p.before(link)
+	p.builder.CreateStore(p.builder.CreateLoad(p.ptrType, p.frames, "rc.prev"), field(frame, 0))
+	p.builder.CreateStore(llvm.ConstNull(p.ptrType), field(frame, 1))
+	p.builder.CreateStore(unwind, field(frame, 2))
+	for j, v := range vars {
+		p.builder.CreateStore(v.alloca, field(frame, 3+len(p.slots)+j))
+	}
+	p.builder.CreateStore(frame, p.frames)
+	return frame, nil
 }
 
 // needHold returns the loads and phis that must hold a reference. One needs

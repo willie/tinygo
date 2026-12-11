@@ -41,6 +41,7 @@ type deferFrame struct {
 	PanicState panicState                     // panic/Goexit and unwind state
 	PanicValue interface{}                    // panic value, might be nil for panic(nil) for example
 	DeferPtr   unsafe.Pointer                 // head of the stack-allocated defer list
+	RCFrames   uintptr                        // innermost -gc=rc frame that a panic landing here keeps
 }
 
 type panicState uint8
@@ -65,6 +66,7 @@ func startPanicUnwind(message interface{}, state panicState) bool {
 		return false
 	}
 	frame := currentDeferFrame()
+	rcCheckUnwind(frame, message, state)
 	if frame == nil {
 		return false
 	}
@@ -89,6 +91,8 @@ func panicOrGoexit(message interface{}, panicking panicState) {
 	if panicking == panicGoexit {
 		// Call to Goexit() instead of a panic.
 		// Exit the goroutine instead of printing a panic message.
+		rcCheckUnwind(nil, nil, panicGoexit)
+		rcUnwind(0)
 		goexit()
 	}
 	printstring("panic: ")

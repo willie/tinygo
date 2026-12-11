@@ -270,3 +270,5 @@ func OnSystemStack() bool {
 func StackTop() uintptr {
 	return currentTask.state.stackEnd
 }
+
+func (s *state) releaseArgs() {}

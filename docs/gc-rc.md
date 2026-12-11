@@ -36,6 +36,8 @@ and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
 - Finalizers and cleanups run on the caller that dropped the last reference,
   before the memory is reused. A weak pointer reads nil from the moment the
   count reaches zero.
+- A panic or `runtime.Goexit` that leaves a finalizer or cleanup ends the
+  program, as in Go.
 
 ## Limits
 
@@ -73,8 +75,11 @@ user code.
 
 ### Panics
 
-A panic that leaves a function skips the releases at its return, so the
-references that function held are leaked.
+With the default `setjmp` unwinding, a panic or `runtime.Goexit` jumps past
+the returns of the functions in between. Each such function links a record
+of what it holds into a list for its goroutine, and the runtime releases the
+records it jumps past. With `explicit` unwinding a panic returns through
+each function, which releases at its return as usual.
 
 ### Values
 
@@ -149,13 +154,15 @@ stay plain integers.
 
 What is left:
 
-- A goroutine that ends by `runtime.Goexit` or a panic leaks what its frames
-  held. The pass has no path for a function that never returns.
 - A goroutine that blocks forever keeps everything its frames hold. The
   tracing collector has the same behavior.
 - Freeing is not reentrant: `rcDrain` and the bulk operations set one global
   flag while they run. A finalizer that blocks switches goroutines with the
   flag set, and frees on other goroutines wait for it.
+- With `explicit` or `none` unwinding, `runtime.Goexit` leaks what the frames
+  it skips hold.
+- The unwind records keep held pointers in memory, so LLVM cannot keep them
+  in registers in a function that makes calls.
 
 **`asyncify`.** Rejected. A trial run leaked what the frames of exited
 goroutines held, which Asyncify unwinds and never rewinds, and hit a pointer

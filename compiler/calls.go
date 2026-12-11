@@ -546,9 +546,14 @@ func (b *builder) isUnwindRuntime() bool {
 	if b.fn.Pkg.Pkg.Path() != "runtime" {
 		return false
 	}
+	if b.ReferenceCounting && !b.llvmFn.GetStringAttributeAtIndex(-1, "tinygo-norc").IsNil() {
+		// Releases run here while an unwind is pending. Code that unwinds out
+		// of the memory manager ends the program (see rcCheckUnwind).
+		return true
+	}
 	switch b.fn.Name() {
 	case "startUnwind", "currentDeferFrame", "unwindPending", "clearUnwind",
-		"getUnwindSignal", "setUnwindSignal", "savePanicReplay",
+		"getUnwindSignal", "setUnwindSignal", "pauseUnwind", "resumeUnwind", "savePanicReplay",
 		"panicRewindData", "panicRewindStackPointer",
 		"setPanicRewindStackPointer", "rewindPanic":
 		return true

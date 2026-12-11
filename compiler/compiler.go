@@ -1243,9 +1243,9 @@ func (b *builder) createFunctionStart(intrinsic bool) {
 	}
 
 	b.addStandardDefinedAttributes(b.llvmFn)
-	if b.fn.Pkg != nil && b.fn.Pkg.Pkg.Path() == "runtime" {
-		// The memory manager handles heap memory as raw bytes, so the
-		// reference counting pass (transform/rc.go) must not count there.
+	if pkg := b.fn.Pkg; pkg != nil && (pkg.Pkg.Path() == "runtime" || pkg.Pkg.Path() == "internal/task") {
+		// The memory manager and the chain of counting frames in the task
+		// are not counted by transform/rc.go.
 		file := filepath.Base(b.program.Fset.Position(b.fn.Pos()).Filename)
 		if strings.HasPrefix(file, "gc_") || file == "rc.go" {
 			b.llvmFn.AddFunctionAttr(b.ctx.CreateStringAttribute("tinygo-norc", ""))

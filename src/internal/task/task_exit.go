@@ -48,6 +48,9 @@ func exit(goexit bool) {
 // -gc=rc it releases the references it held.
 func finishTask(goexit bool) {
 	t := Current()
+	if goexit {
+		t.state.releaseArgs()
+	}
 	next := t.resumeOnExit
 	t.resumeOnExit = nil
 	if hasReleasableStack {

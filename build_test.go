@@ -498,10 +498,21 @@ func TestBuild(t *testing.T) {
 				opts.Tags = []string{"rcdebug"}
 				runTestWithConfig("rc.go", t, opts, nil, nil)
 				runTestWithConfig("rc-cgo/", t, opts, nil, nil)
+				runTestWithConfig("rc-unwind.go", t, opts, nil, nil)
 				opts.Scheduler = "tasks"
 				runTestWithConfig("rc-goroutines.go", t, opts, nil, nil)
 			})
 		}
+
+		// On WebAssembly a panic returns through each call instead of jumping.
+		t.Run("rc-wasm-explicit", func(t *testing.T) {
+			t.Parallel()
+			opts := optionsFromTarget("wasm", sema)
+			opts.GC = "rc"
+			opts.Scheduler = "none"
+			opts.PanicUnwind = "explicit"
+			runTestWithConfig("rc-unwind.go", t, opts, nil, nil)
+		})
 
 		// Regression test: at -opt=0 the compiler does not always remove a
 		// local escaping through Queue.Push, so runGC used to allocate while

@@ -4,7 +4,7 @@ target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-n
 target triple = "wasm32-unknown-wasip1"
 
 %runtime._string = type { ptr, i32 }
-%runtime.deferFrame = type { ptr, ptr, [0 x ptr], ptr, i8, %runtime._interface, ptr }
+%runtime.deferFrame = type { ptr, ptr, [0 x ptr], ptr, i8, %runtime._interface, ptr, i32 }
 %runtime._interface = type { ptr, ptr }
 %runtime.channelOp = type { ptr, ptr, i32, ptr }
 %runtime.chanSelectState = type { ptr, ptr, ptr }
@@ -250,9 +250,9 @@ unwind.return:                                    ; preds = %recover, %rundefers
 ; Function Attrs: nocallback nofree nosync nounwind willreturn
 declare ptr @llvm.stacksave.p0() #8
 
-declare void @runtime.setupDeferFrame(ptr dereferenceable_or_null(28), ptr, ptr) #0
+declare void @runtime.setupDeferFrame(ptr dereferenceable_or_null(32), ptr, ptr) #0
 
-declare void @runtime.destroyDeferFrame(ptr dereferenceable_or_null(28), ptr) #0
+declare void @runtime.destroyDeferFrame(ptr dereferenceable_or_null(32), ptr) #0
 
 declare i1 @runtime.unwindPending(ptr) #0
 

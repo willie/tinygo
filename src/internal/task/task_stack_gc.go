@@ -12,10 +12,12 @@ const hasReleasableStack = false
 
 type stackData struct{}
 
-func newStackData(size uintptr) stackData { return stackData{} }
+func newStackData(size uintptr, args unsafe.Pointer) stackData { return stackData{} }
 
 func allocStack(size uintptr) unsafe.Pointer {
 	return runtime_alloc(size, gclayout.Conservative.AsPtr())
 }
 
 func (s *state) release() {}
+
+func (s *state) releaseArgs() {}

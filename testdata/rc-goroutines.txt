@@ -13,3 +13,5 @@ weaks 2 left behind 0
 unregistered 1 left behind 0
 closures 7 left behind 0
 panics 3 left behind 0
+goexits 6 left behind 0
+timer finalizers 3 left behind 0

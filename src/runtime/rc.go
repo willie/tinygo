@@ -7,6 +7,7 @@ package runtime
 
 import (
 	"internal/gclayout"
+	"internal/task"
 	"unsafe"
 )
 
@@ -547,7 +548,7 @@ func rcFinalize(h *objHeader) bool {
 		*prev = n.next
 		n.next = nil
 		h.next = 0
-		callFinalizer(unsafe.Pointer(obj), n.fn)
+		rcCallFinalizer(unsafe.Pointer(obj), n.fn)
 		rcRelease(unsafe.Pointer(n))
 		rcRelease(unsafe.Pointer(obj))
 		return true
@@ -562,11 +563,62 @@ func rcFinalize(h *objHeader) bool {
 		fn := n.fn
 		rcRetain(rcFuncContext(fn))
 		stopCleanup(n)
-		fn()
+		rcCallCleanup(fn)
 		rcRelease(rcFuncContext(fn))
 		n = cleanups
 	}
 	return false
+}
+
+// The goroutine running a finalizer or cleanup from a drain, nil on the
+// scheduler stack. Only one runs at a time, as a drain inside it only queues.
+var (
+	rcUserActive bool
+	rcUserTask   *task.Task
+)
+
+// A release during an unwind can run them, so they run apart from the panic
+// and from the defer frames of their caller.
+func rcCallFinalizer(obj unsafe.Pointer, fn interface{}) {
+	frame, unwinding := rcUserStart()
+	callFinalizer(obj, fn)
+	rcUserEnd(frame, unwinding)
+}
+
+func rcCallCleanup(fn func()) {
+	frame, unwinding := rcUserStart()
+	fn()
+	rcUserEnd(frame, unwinding)
+}
+
+func rcUserStart() (deferFrame unsafe.Pointer, unwinding bool) {
+	rcUserActive, rcUserTask = true, task.Current()
+	if rcUserTask != nil {
+		deferFrame, rcUserTask.DeferFrame = rcUserTask.DeferFrame, nil
+	}
+	return deferFrame, pauseUnwind()
+}
+
+func rcUserEnd(deferFrame unsafe.Pointer, unwinding bool) {
+	resumeUnwind(unwinding)
+	if rcUserTask != nil {
+		rcUserTask.DeferFrame = deferFrame
+	}
+	rcUserActive, rcUserTask = false, nil
+}
+
+// rcCheckUnwind ends the program, as in Go, if a panic or Goexit that lands
+// on frame (nil leaves the goroutine) leaves a finalizer or cleanup.
+func rcCheckUnwind(frame *deferFrame, message interface{}, state panicState) {
+	if frame != nil || !rcUserActive || rcUserTask != task.Current() {
+		return
+	}
+	if state&panicTrue != 0 {
+		printstring("panic: ")
+		printitf(message)
+		printnl()
+	}
+	runtimeFatal("panic or Goexit leaves a finalizer or cleanup")
 }
 
 // A timer with a channel and the channel point to each other, and to the
@@ -695,4 +747,30 @@ func rcKept(p unsafe.Pointer, callbacks bool) bool {
 // rcRefs returns the number of references to the live object p points into.
 func rcRefs(p unsafe.Pointer) uintptr {
 	return rcCounted(p).next + 1
+}
+
+// rcFrame starts the record that a function holding references links into
+// the chain of its goroutine. The compiler adds the slots after it.
+type rcFrame struct {
+	prev   *rcFrame
+	unwind func(*rcFrame)
+}
+
+// rcSaveFrames notes in a defer frame the frames of the running goroutine
+// that a panic landing there keeps. The compiler calls it before setupDeferFrame.
+func rcSaveFrames(frame *deferFrame) {
+	frame.RCFrames = uintptr(task.RCFrames())
+}
+
+// rcUnwind releases what the frames of the running goroutine inside keep
+// hold, for a panic or Goexit that skips them. Goexit keeps none.
+func rcUnwind(keep uintptr) {
+	for {
+		f := (*rcFrame)(task.RCFrames())
+		if f == nil || uintptr(unsafe.Pointer(f)) == keep {
+			return
+		}
+		task.SetRCFrames(unsafe.Pointer(f.prev))
+		f.unwind(f)
+	}
 }

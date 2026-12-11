@@ -37,7 +37,7 @@ func taskExit() {
 func (s *state) initialize(fn uintptr, args unsafe.Pointer, stackSize uintptr) {
 	// Create a stack.
 	stack := allocStack(stackSize)
-	s.stackData = newStackData(stackSize)
+	s.stackData = newStackData(stackSize, args)
 
 	// Set up the stack canary, a random number that should be checked when
 	// switching from the task back to the scheduler. The stack canary pointer

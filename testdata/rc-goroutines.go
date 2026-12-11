@@ -389,6 +389,63 @@ func panics() int {
 	return <-result
 }
 
+// exitDeep calls Goexit depth calls down. Each call holds a new node in a
+// local and in a stack array whose address is taken, and one call defers.
+//
+//go:noinline
+func exitDeep(n *node, depth int, done chan int) {
+	m := &node{next: n, value: depth}
+	var pair [2]*node
+	pair[0] = m
+	keepPair(&pair)
+	if depth == 0 {
+		runtime.Goexit()
+	}
+	if depth == 2 {
+		defer func() { done <- pair[1].value }()
+	}
+	exitDeep(m, depth-1, done)
+}
+
+//go:noinline
+func keepPair(pair *[2]*node) {
+	pair[1] = pair[0]
+}
+
+// goexits ends goroutines by Goexit deep in calls that hold references.
+func goexits() int {
+	done := make(chan int)
+	total := 0
+	for range 3 {
+		go exitDeep(&node{}, 4, done)
+		total += <-done
+	}
+	return total
+}
+
+var timersFinalized int
+
+//go:noinline
+func startFinalizedTimer(done chan int) {
+	t := time.AfterFunc(time.Millisecond, func() { done <- 1 })
+	runtime.SetFinalizer(t, func(*time.Timer) { timersFinalized++ })
+}
+
+// timerFinalizers drops timers whose last reference the scheduler holds, so
+// their finalizers run on the scheduler stack.
+func timerFinalizers() int {
+	timersFinalized = 0
+	done := make(chan int)
+	for i := range 3 {
+		startFinalizedTimer(done)
+		<-done
+		for timersFinalized <= i {
+			runtime.Gosched()
+		}
+	}
+	return timersFinalized
+}
+
 // live counts heap objects once every other goroutine has exited. The
 // scheduler frees an exited goroutine when it is back from it, and
 // runtime.GC frees timers that only their own channels refer to.
@@ -423,6 +480,8 @@ func main() {
 		{"unregistered", unregistered},
 		{"closures", closures},
 		{"panics", panics},
+		{"goexits", goexits},
+		{"timer finalizers", timerFinalizers},
 	}
 	// The first run fills the pool of goroutine stacks.
 	for _, c := range cases {

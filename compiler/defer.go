@@ -73,6 +73,10 @@ func (b *builder) deferInitFunc() {
 			llvm.ConstInt(b.i32, 6, false), // DeferPtr field
 		}, "deferPtr")
 		stackPointer := b.readStackPointer()
+		if b.ReferenceCounting && b.PanicUnwind == "setjmp" {
+			// Before inlined calls link frames that a panic landing here skips.
+			b.createRuntimeCall("rcSaveFrames", []llvm.Value{b.deferFrame}, "")
+		}
 		b.createRuntimeCall("setupDeferFrame", []llvm.Value{b.deferFrame, stackPointer}, "")
 
 		// Create the landing pad block, which is where control transfers after

@@ -14,3 +14,7 @@ func clearPanicReplay() {
 func rewindPanic() bool {
 	return false
 }
+
+func pauseUnwind() bool { return false }
+
+func resumeUnwind(bool) {}
