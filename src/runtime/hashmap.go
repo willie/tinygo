@@ -492,11 +492,7 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 	}
 
 	// Did not find the key.
-	if rcEnabled {
-		rcMemzero(value, m.valueSize, hashmapType(m).valueLayout)
-	} else {
-		memzero(value, m.valueSize)
-	}
+	rcMemzero(value, m.valueSize, hashmapType(m).valueLayout)
 	return false
 }
 

@@ -127,6 +127,14 @@ func (b *builder) createMapLookup(keyType, valueType types.Type, m llvm.Value, k
 	// present in the map.
 	result := b.createRuntimeValueResult(llvmValueType, commaOk, false, "hashmap")
 	mapValueAlloca := result.valuePtr
+	if b.ReferenceCounting && typeHasPointers(llvmValueType) {
+		// A nil map has no layout to release the previous result with.
+		if b.isIndirectAggregate(result.resultType) {
+			b.zeroIndirectStorage(mapValueAlloca, llvmValueType)
+		} else {
+			b.CreateStore(llvm.ConstNull(llvmValueType), mapValueAlloca)
+		}
+	}
 
 	// We need the map size (with type uintptr) to pass to the hashmap*Get
 	// functions. This is necessary because those *Get functions are valid on

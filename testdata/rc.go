@@ -522,6 +522,24 @@ func mapLookups() int {
 			total += v.value
 		}
 	}
+	// The same, where the miss is in a nil map.
+	ints := []map[int]*node{{0: {value: 7}}, nil}
+	strs := []map[string]*node{{"a": {value: 9}}, nil}
+	for i := 0; i < 4; i++ {
+		if v := ints[i%2][0]; v != nil {
+			total += v.value
+		}
+		if v := strs[i%2]["a"]; v != nil {
+			total += v.value
+		}
+	}
+	// A value too large to copy pointer by pointer.
+	big := []map[int][2000]*node{{0: {1999: {value: 11}}}, nil}
+	for i := 0; i < 4; i++ {
+		if v := big[i%2][0]; v[1999] != nil {
+			total += v[1999].value
+		}
+	}
 	return total
 }
 

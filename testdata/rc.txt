@@ -16,5 +16,5 @@ handles 15 left behind 0
 big 56668 left behind 0
 self 12101007 left behind 0
 builder 200020 left behind 0
-lookups 10 left behind 0
+lookups 64 left behind 0
 global 1 left behind 3
