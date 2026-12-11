@@ -190,7 +190,7 @@ func dropManyPairs(n int) {
 func pressure() int {
 	before := heapObjects()
 	dropManyPairs(200000)
-	if heapObjects()-before < 100000 {
+	if heapObjects() < before+100000 {
 		return 1
 	}
 	return 0
@@ -245,7 +245,83 @@ func allocCleanups() int {
 	before := heapObjects()
 	dropManyPairs(2000000)
 	bounded := 0
-	if heapObjects()-before < 1000000 {
+	if heapObjects() < before+1000000 {
+		bounded = 1
+	}
+	during := ownedCleaned
+	runtime.GC()
+	return bounded*100 + during*10 + ownedCleaned
+}
+
+var revived int
+
+func reviveOther(w weak.Pointer[node]) {
+	if w.Value() != nil {
+		revived++
+	}
+}
+
+// dropWeakOwners drops two cycles that each hold the only reference to a node.
+// The first node's cleanup asks for the second through a weak pointer.
+//
+//go:noinline
+func dropWeakOwners() {
+	first := &owner{owned: &node{value: 1}}
+	first.partner = &owner{partner: first}
+	second := &owner{owned: &node{value: 2}}
+	second.partner = &owner{partner: second}
+	runtime.AddCleanup(first.owned, reviveOther, weak.Make(second.owned))
+	runtime.AddCleanup(second.owned, cleanOwned, 0)
+}
+
+// heldWeak lets allocations keep both nodes, then frees them together. No
+// cleanup sees a node that the same collection frees.
+func heldWeak() int {
+	revived, ownedCleaned = 0, 0
+	for range 5 {
+		dropWeakOwners()
+	}
+	dropManyPairs(2000000)
+	runtime.GC()
+	return revived*10 + ownedCleaned
+}
+
+// chainNode links a chain in an order unrelated to where its nodes are.
+type chainNode struct {
+	next, back *chainNode
+	owned      *node
+}
+
+//go:noinline
+func dropChain(n int) {
+	nodes := make([]*chainNode, n)
+	for i := range nodes {
+		nodes[i] = &chainNode{}
+	}
+	// A cycle of two leads into the chain, whose last node holds the only
+	// reference to an object with a cleanup.
+	x := 1
+	for i := 0; i < n-1; i++ {
+		x = (x*1103515245 + 12345) & 0x7fffffff
+		j := i + 1 + x%(n-i-1)
+		nodes[i+1], nodes[j] = nodes[j], nodes[i+1]
+		nodes[i].next = nodes[i+1]
+	}
+	nodes[n-1].owned = &node{value: 1}
+	runtime.AddCleanup(nodes[n-1].owned, cleanOwned, 0)
+	nodes[0].back = &chainNode{next: nodes[0]}
+	nodes[0].back.back = nodes[0]
+}
+
+// chains drops a long chain that leads to an object with a cleanup, then
+// allocates until the heap fills. The other cycles are still freed.
+func chains() int {
+	ownedCleaned = 0
+	dropChain(5000)
+	before := heapObjects()
+	dropManyPairs(2000000)
+	bounded := 0
+	if heapObjects() < before+1000000 {
 		bounded = 1
 	}
 	during := ownedCleaned
@@ -285,7 +361,7 @@ func stopped() int {
 	before := heapObjects()
 	dropStopped(20000)
 	dropManyPairs(200000)
-	if heapObjects()-before < 10000 {
+	if heapObjects() < before+10000 {
 		return 1
 	}
 	return 0
@@ -342,6 +418,8 @@ func main() {
 		{"stopped", stopped},
 		{"owners", owners},
 		{"alloc cleanups", allocCleanups},
+		{"chains", chains},
+		{"held weak", heldWeak},
 		{"timers", timers},
 		{"weak only", weakOnly},
 	} {

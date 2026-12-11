@@ -60,13 +60,12 @@ walks the whole heap a few times.
 
 A cycle with a finalizer is kept, as in Go. A cycle that holds the only
 reference to an object with a finalizer is freed, and the finalizer runs.
-When an allocation runs the collector it runs no user code: it also keeps a
-cycle with a cleanup or a weak pointer, and a cycle that holds the only
-reference to an object with any of the three. `runtime.GC` frees those. Finding
-the cycles that lead to such an object takes up to eight more passes over the
-heap; past that, that collection frees nothing. The collector does nothing
-while an object waits to be freed, for example while a finalizer runs or
-blocks.
+When an allocation runs the collector it runs no user code: it keeps a cycle
+with a cleanup or a weak pointer, and where a cycle holds the only reference
+to an object with any of the three, it frees the cycle and keeps that last
+reference. `runtime.GC` drops the references so kept and frees the rest. The
+collector does nothing while an object waits to be freed, for example while a
+finalizer runs or blocks.
 
 A timer with a channel (`After`, `NewTimer`, `NewTicker`) and its channel
 point to each other. Before the cycle collector, the runtime also walks a
@@ -76,7 +75,10 @@ so `sync.Pool` drops its items.
 
 Run over 350 Go files with `go/format` and 300 Markdown files with goldmark,
 both of which build cycles in every syntax tree, the live heap stays flat
-across rounds and the output matches Go's.
+across rounds and the output matches Go's. Both run 7 to 10 times as long as
+with the default collector. The cycle collector takes about 1% of that. Most
+of the rest is counting: `go/format` finds an object's header 184 million
+times in four rounds, and those lookups take about half the time.
 
 ### Panics
 

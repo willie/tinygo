@@ -556,6 +556,12 @@ func rcMarkFinalizable(head gcBlock) {
 		adoptFinalizerBits(make([]byte, n))
 		rcRelease(old)
 	}
+	if len(rcHeldBits) < len(finalizerBits) {
+		old := rcHeldBits
+		rcHeldBits = make([]byte, len(finalizerBits))
+		copy(rcHeldBits, old)
+		rcRelease(unsafe.Pointer(unsafe.SliceData(old)))
+	}
 	finalizerBitSet(head.address())
 }
 
@@ -828,20 +834,26 @@ var rcPending int
 // A group of objects that refer to each other keeps their counts above zero
 // when nothing else refers to them. rcCollectCycles finds such groups by trial
 // deletion and frees them. During it, the top bits of a count word mark an
-// object as reached, as pinned, and then as garbage. Counts stay far below them.
+// object as reached, and then as garbage. Counts stay far below them.
 const (
 	rcReached = 1 << (8*unsafe.Sizeof(uintptr(0)) - 1)
-	rcPinned  = rcReached >> 1
-	rcGarbage = rcReached >> 2
+	rcGarbage = rcReached >> 1
 	rcCount   = rcGarbage - 1
 )
+
+// rcHeldBits marks, by block like finalizerBits, the objects whose last
+// reference the cycle collector kept because only garbage referred to them
+// and freeing them would run user code. runtime.GC releases it.
+var rcHeldBits []byte
+
+// rcCallbacks is the argument of the running rcCollectCycles.
+var rcCallbacks bool
 
 // What rcEdges does to each object that an object refers to.
 const (
 	rcSubtract = iota
 	rcAdd
 	rcMark
-	rcFindPinned
 	rcCut
 )
 
@@ -852,20 +864,16 @@ var (
 	rcMarkOverflow bool
 )
 
-// rcPinPasses bounds the heap passes that pin garbage without callbacks.
-const rcPinPasses = 8
-
 // rcHeader returns the header of the object whose head block is head.
 func rcHeader(head gcBlock) *objHeader {
 	return (*objHeader)(unsafe.Add(head.pointer(), bytesPerBlock-unsafe.Sizeof(objHeader{})))
 }
 
 // rcEdges applies op to every object that the object with header h refers to,
-// through the words that rcFree releases. For rcFindPinned it reports whether
-// one is pinned.
-func rcEdges(h *objHeader, head gcBlock, op int) bool {
+// through the words that rcFree releases.
+func rcEdges(h *objHeader, head gcBlock, op int) {
 	if !h.layout.hasPointers() {
-		return false
+		return
 	}
 	start := head.findStart().address()
 	units := (uintptr(unsafe.Pointer(h)) - start) / rcAlign
@@ -888,22 +896,22 @@ func rcEdges(h *objHeader, head gcBlock, op int) bool {
 			t.next++
 		case rcMark:
 			rcReach(t)
-		case rcFindPinned:
-			if t.next&rcPinned != 0 {
-				return true
-			}
 		case rcCut:
 			*slot = 0
-			if t.next != 0 {
+			switch {
+			case t.next != 0:
 				t.next--
-			} else {
+			case rcCallbacks:
 				// Only garbage referred to this kept object. It is freed too,
 				// as in Go, once the garbage is listed.
 				t.next = rcReached
+			default:
+				// Freeing it would run user code, so keep its last reference.
+				i := finalizerBitIndex(thead.address())
+				rcHeldBits[i/8] |= 1 << (i % 8)
 			}
 		}
 	}
-	return false
 }
 
 // rcReach marks an object as reached and queues it to be scanned.
@@ -946,36 +954,31 @@ func rcScanMarked() {
 	}
 }
 
-// rcPinPass pins each garbage object that refers to a pinned object, at block
-// b, and what it reaches. It reports whether it pinned any.
-func rcPinPass(b gcBlock, pinned bool) bool {
-	if b.state() != blockStateHead {
-		return pinned
-	}
-	if h := rcHeader(b); h.next&rcReached == 0 && rcEdges(h, b, rcFindPinned) {
-		h.next |= rcPinned
-		rcReach(h)
-		rcScanMarked()
-		return true
-	}
-	return pinned
-}
-
 // rcCollectCycles frees the groups of objects that only refer to each other.
 // A group with a finalizer is kept, as in Go. Without callbacks it runs no
 // user code and no map code: it keeps an object with a finalizer, cleanup or
-// weak pointer, and pins it and the garbage that refers to it if only garbage
-// does. It does nothing while an object waits to be freed, as its count word
-// is a link. Until the counts are restored it calls no counted code.
+// weak pointer, and holds the last reference of one that only garbage refers
+// to. It does nothing while an object waits to be freed, as its count word is
+// a link. Until the counts are restored it calls no counted code.
 func rcCollectCycles(callbacks bool) {
 	if rcPending != 0 {
 		return
 	}
+	rcCallbacks = callbacks
 	// Count the references themselves, not those beyond the first, and take
 	// away the ones from heap objects. What is left comes from outside.
 	for b := gcBlock(0); b < endBlock; b++ {
 		if b.state() == blockStateHead {
 			rcHeader(b).next++
+		}
+	}
+	// With callbacks, the references that earlier collections held go too.
+	for i := uintptr(0); callbacks && i < uintptr(len(rcHeldBits)); i++ {
+		for bit := uintptr(0); rcHeldBits[i] != 0 && bit < 8; bit++ {
+			if rcHeldBits[i]&(1<<bit) != 0 {
+				rcHeldBits[i] &^= 1 << bit
+				rcHeader(gcBlock(i*8+bit)).next--
+			}
 		}
 	}
 	for b := gcBlock(0); b < endBlock; b++ {
@@ -998,48 +1001,10 @@ func rcCollectCycles(callbacks bool) {
 		}
 	}
 	rcScanMarked()
-	// Restore the counts, first from what was reached. A reached object with
-	// none then is kept for its registration, and only garbage refers to it.
+	// Restore the counts, and mark the rest as garbage.
 	for b := gcBlock(0); b < endBlock; b++ {
-		if b.state() == blockStateHead && rcHeader(b).next&rcReached != 0 {
+		if b.state() == blockStateHead {
 			rcEdges(rcHeader(b), b, rcAdd)
-		}
-	}
-	pinned := false
-	if !callbacks {
-		for b := gcBlock(0); b < endBlock; b++ {
-			if b.state() != blockStateHead {
-				continue
-			}
-			if h := rcHeader(b); h.next&rcReached != 0 && h.next&rcCount == 0 {
-				h.next |= rcPinned
-				pinned = true
-			}
-		}
-	}
-	for b := gcBlock(0); b < endBlock; b++ {
-		if b.state() == blockStateHead && rcHeader(b).next&rcReached == 0 {
-			rcEdges(rcHeader(b), b, rcAdd)
-		}
-	}
-	// Freeing the garbage that refers to a pinned object would free that
-	// object, so pin it too. Each pass goes the other way along the heap, and
-	// if the passes run out, all of the garbage is kept.
-	keep := false
-	for pass := 0; pinned; pass++ {
-		if pass == rcPinPasses {
-			keep = true
-			break
-		}
-		pinned = false
-		if pass%2 == 0 {
-			for b := gcBlock(0); b < endBlock; b++ {
-				pinned = rcPinPass(b, pinned)
-			}
-		} else {
-			for b := endBlock; b > 0; b-- {
-				pinned = rcPinPass(b-1, pinned)
-			}
 		}
 	}
 	found := false
@@ -1047,7 +1012,12 @@ func rcCollectCycles(callbacks bool) {
 		if b.state() != blockStateHead {
 			continue
 		}
-		if h := rcHeader(b); h.next&rcReached != 0 || keep {
+		h := rcHeader(b)
+		if h.next&rcReached != 0 && h.next&rcCount == 0 {
+			// A finalizer kept it, and only the dropped held reference.
+			h.next = rcReached
+			found = true
+		} else if h.next&rcReached != 0 {
 			h.next = h.next&rcCount - 1
 		} else {
 			h.next |= rcGarbage

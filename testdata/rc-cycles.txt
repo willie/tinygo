@@ -8,5 +8,7 @@ pressure 1 left behind 0
 stopped 1 left behind 0
 owners 5 left behind 0
 alloc cleanups 105 left behind 0
+chains 101 left behind 0
+held weak 5 left behind 0
 timers 1 left behind 0
 weak only 1 left behind 0
