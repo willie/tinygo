@@ -1066,3 +1066,62 @@ func (p *rcPass) leaves(inst llvm.Value, t llvm.Type) ([]pointerLeaf, error) {
 	err := walk(t, nil, 0)
 	return leaves, err
 }
+
+// rcPairFunctions stay calls until OptimizeReferenceCounts has run. The
+// runtime does not mark them noinline itself.
+var rcPairFunctions = []string{"runtime.rcRetain", "runtime.rcRelease"}
+
+// keepCalls marks the named functions noinline.
+func keepCalls(mod llvm.Module, names []string) {
+	kind := llvm.AttributeKindID("noinline")
+	for _, name := range names {
+		if fn := mod.NamedFunction(name); !fn.IsNil() {
+			fn.AddFunctionAttr(mod.Context().CreateEnumAttribute(kind, 0))
+		}
+	}
+}
+
+// releaseCalls lets the named functions be inlined again.
+func releaseCalls(mod llvm.Module, names []string) {
+	kind := llvm.AttributeKindID("noinline")
+	for _, name := range names {
+		if fn := mod.NamedFunction(name); !fn.IsNil() {
+			fn.RemoveEnumFunctionAttribute(kind)
+		}
+	}
+}
+
+// OptimizeReferenceCounts removes a retain of a pointer that the same block
+// releases before anything is called. Nothing between them can free an
+// object, unwind or look at a count, so the pair changes nothing.
+func OptimizeReferenceCounts(mod llvm.Module) {
+	retain := mod.NamedFunction("runtime.rcRetain")
+	release := mod.NamedFunction("runtime.rcRelease")
+	retainAt := mod.NamedFunction("runtime.rcRetainAt")
+	if retain.IsNil() || release.IsNil() {
+		return
+	}
+	for _, call := range getUses(retain) {
+		if call.IsACallInst().IsNil() || call.CalledValue() != retain {
+			continue
+		}
+		ptr := call.Operand(0)
+		for inst := llvm.NextInstruction(call); !inst.IsNil(); inst = llvm.NextInstruction(inst) {
+			if inst.IsACallInst().IsNil() {
+				continue
+			}
+			callee := inst.CalledValue()
+			if callee == release && inst.Operand(0) == ptr {
+				inst.EraseFromParentAsInstruction()
+				call.EraseFromParentAsInstruction()
+				break
+			}
+			// A retain frees nothing, and an intrinsic calls no Go code.
+			if callee == retain || callee == retainAt && !retainAt.IsNil() ||
+				!callee.IsAFunction().IsNil() && strings.HasPrefix(callee.Name(), "llvm.") {
+				continue
+			}
+			break
+		}
+	}
+}

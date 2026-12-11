@@ -95,6 +95,11 @@ func Optimize(mod llvm.Module, config *compileopts.Config) []error {
 		if errs := InsertReferenceCounts(mod); len(errs) != 0 {
 			return errs
 		}
+		if speedLevel > 0 {
+			// Retains and releases stay calls until inlining has put pairs
+			// of them next to each other, see OptimizeReferenceCounts.
+			keepCalls(mod, rcPairFunctions)
+		}
 	}
 
 	opts := llvm.NewPassBuilderOptions()
@@ -214,6 +219,10 @@ func Optimize(mod llvm.Module, config *compileopts.Config) []error {
 	removeGlobalAllocPromotionMarker(mod)
 	if err != nil {
 		return []error{fmt.Errorf("could not build pass pipeline: %w", err)}
+	}
+	if config.GC() == "rc" && speedLevel > 0 {
+		OptimizeReferenceCounts(mod)
+		releaseCalls(mod, rcPairFunctions)
 	}
 
 	// Keep these temporary roots through the ThinLTO pre-link pipeline, which
