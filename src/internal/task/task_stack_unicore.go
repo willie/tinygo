@@ -35,6 +35,9 @@ func exitPause() {
 	if *currentTask.state.canaryPtr != stackCanary {
 		runtimeFatal("goroutine stack overflow")
 	}
+	if interrupt.In() {
+		runtimeFatal("blocked inside interrupt")
+	}
 	exitedState.pause()
 }
 

@@ -32,8 +32,9 @@ func newcoro(f func(*coro)) *coro {
 	return c
 }
 
+// coroexit resumes the caller once the coroutine task has exited.
 func coroexit(c *coro) {
-	task.CoroExit(c.task)
+	task.ResumeOnExit(c.task)
 }
 
 //go:linkname coroswitch

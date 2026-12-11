@@ -121,9 +121,22 @@ func taskExited(t *Task) {
 	if verbose {
 		println("*** exit:", t.state.id)
 	}
+	exitAndResume(t)
+}
 
+// exitAndResume removes t from the active tasks, then schedules the task that
+// ResumeOnExit named, if any.
+func exitAndResume(t *Task) {
+	next := t.resumeOnExit
+	t.resumeOnExit = nil
+	if next != nil {
+		synctestTaskWake(next)
+	}
 	if exit(t) {
 		runtimeFatal("all goroutines are asleep - deadlock!")
+	}
+	if next != nil {
+		scheduleTaskNoWake(next)
 	}
 }
 
@@ -174,20 +187,13 @@ func Goexit() {
 			runtimeFatal("all goroutines are asleep - deadlock!")
 		}
 	}
-	if exit(t) {
-		runtimeFatal("all goroutines are asleep - deadlock!")
-	}
+	exitAndResume(t)
 	tinygo_task_exit()
 }
 
-func CoroExit(next *Task) {
-	t := Current()
-	synctestTaskWake(next)
-	if exit(t) {
-		runtimeFatal("all goroutines are asleep - deadlock!")
-	}
-	scheduleTaskNoWake(next)
-	tinygo_task_exit()
+// ResumeOnExit makes the current task schedule next once it has exited.
+func ResumeOnExit(next *Task) {
+	Current().resumeOnExit = next
 }
 
 // Yield yields the current thread to the OS scheduler.

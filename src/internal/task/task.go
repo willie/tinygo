@@ -46,6 +46,9 @@ type Task struct {
 
 	// SynctestBubble identifies the synctest bubble this task belongs to.
 	SynctestBubble unsafe.Pointer
+
+	// resumeOnExit is scheduled once this task has exited. See ResumeOnExit.
+	resumeOnExit *Task
 }
 
 const (

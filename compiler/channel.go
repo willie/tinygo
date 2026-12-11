@@ -238,8 +238,13 @@ func (b *builder) createSelect(expr *ssa.Select) llvm.Value {
 			llvmType := b.getLLVMType(state.Chan.Type().Underlying().(*types.Chan).Elem())
 			if b.ReferenceCounting && b.targetData.TypeAllocSize(llvmType) != 0 {
 				// A shared buffer has no type, so each case receives into its own.
-				slot, _ := b.createTemporaryAlloca(llvmType, "select.recvslot")
-				b.clearReceiveSlot(llvmType, slot)
+				var slot llvm.Value
+				if b.isIndirectAggregate(llvmType) {
+					slot = b.createIndirectStorage(llvmType, "select.recvslot")
+				} else {
+					slot, _ = b.createTemporaryAlloca(llvmType, "select.recvslot")
+					b.clearReceiveSlot(llvmType, slot)
+				}
 				selectState = b.CreateInsertValue(selectState, slot, 2, "")
 				recvSlots = append(recvSlots, slot)
 				break

@@ -4,6 +4,7 @@ package main
 // result and the number of heap objects it left behind.
 
 import (
+	"iter"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -127,6 +128,49 @@ func integers() int {
 	return total
 }
 
+// pulls runs iterators as coroutines, to the end and stopped early.
+func pulls() int {
+	n := &node{value: 2}
+	seq := func(yield func(*node) bool) {
+		for i := range 3 {
+			if !yield(&node{value: i * n.value}) {
+				return
+			}
+		}
+	}
+	total := 0
+	for _, early := range []bool{false, true} {
+		next, stop := iter.Pull(iter.Seq[*node](seq))
+		for {
+			v, ok := next()
+			if !ok {
+				break
+			}
+			total += v.value
+			if early {
+				break
+			}
+		}
+		stop()
+	}
+	return total
+}
+
+// large receives a value too big for a stack slot in a select.
+func large() int {
+	a := make(chan [1025]*node, 1)
+	b := make(chan *node)
+	var v [1025]*node
+	v[1024] = &node{value: 9}
+	a <- v
+	select {
+	case got := <-a:
+		return got[1024].value
+	case <-b:
+		return -1
+	}
+}
+
 // closures captures a pointer in a goroutine that outlives its creator.
 func closures() int {
 	result := make(chan int)
@@ -180,6 +224,8 @@ func main() {
 		{"selects", selects},
 		{"polls", polls},
 		{"integers", integers},
+		{"pulls", pulls},
+		{"large", large},
 		{"closures", closures},
 		{"panics", panics},
 	}

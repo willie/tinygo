@@ -23,7 +23,7 @@ func NumGoroutine() int {
 	return 1
 }
 
-func CoroExit(next *Task) {
+func ResumeOnExit(next *Task) {
 	runtimePanicSchedulerDisabled()
 }
 

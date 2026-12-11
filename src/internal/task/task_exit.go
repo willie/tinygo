@@ -23,28 +23,33 @@ func NumGoroutine() int {
 
 // Goexit exits the current task because runtime.Goexit was called.
 func Goexit() {
-	exit(true, nil)
+	exit(true)
 }
 
 // Exit exits the current task after its entry function returns.
 func Exit() {
-	exit(false, nil)
+	exit(false)
 }
 
-func CoroExit(next *Task) {
-	exit(false, next)
+// ResumeOnExit makes the current task schedule next once it has exited.
+// The task still returns from its function, so with -gc=rc its frames
+// release what they hold.
+func ResumeOnExit(next *Task) {
+	Current().resumeOnExit = next
 }
 
-func exit(goexit bool, next *Task) {
-	finishTask(goexit, next)
+func exit(goexit bool) {
+	finishTask(goexit)
 	exitPause()
 	runtimeFatal("unreachable")
 }
 
 // finishTask does the bookkeeping for a task that exits. It returns, so with
 // -gc=rc it releases the references it held.
-func finishTask(goexit bool, next *Task) {
+func finishTask(goexit bool) {
 	t := Current()
+	next := t.resumeOnExit
+	t.resumeOnExit = nil
 	if hasReleasableStack {
 		t.Exited = true
 	}
