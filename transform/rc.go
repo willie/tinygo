@@ -42,6 +42,7 @@ type rcPass struct {
 	skip                                map[llvm.Value]bool        // functions that are not instrumented
 	borrowed                            map[llvm.Value]bool        // functions that return a borrowed pointer
 	freeing                             map[llvm.Value]bool        // functions that may free an object, see findFreeing
+	releasing                           map[llvm.Value]bool        // functions that may free an object their caller uses, see findReleasing
 	pointed                             map[llvm.Type][]llvm.Value // functions a function pointer may call, by type
 	frames                              llvm.Value                 // chain of frames a panic releases, see linkFrame
 
@@ -90,6 +91,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 	p.skip = p.uninstrumented()
 	p.borrowed = p.borrowingFunctions()
 	p.findFreeing()
+	p.findReleasing()
 
 	var functions []llvm.Value
 	noCapture := llvm.AttributeKindID(llvmutil.NoCaptureAttrName())
@@ -224,6 +226,59 @@ func (p *rcPass) findFreeing() {
 			}
 		}
 	}
+}
+
+// findReleasing finds the functions that may free an object their caller
+// holds or loaded. They are the functions that may free, except that an
+// allocation frees only what nothing alive refers to and runs no Go code,
+// and a type assertion only compares type codes.
+func (p *rcPass) findReleasing() {
+	releasing := map[llvm.Value]bool{}
+	p.releasing = releasing
+	var candidates []llvm.Value
+	for fn := range llvmutil.Functions(p.mod) {
+		switch {
+		case p.owned[fn], fn.Name() == "runtime.typeAssert":
+		case fn.IsDeclaration() || p.skip[fn]:
+			releasing[fn] = true
+		default:
+			candidates = append(candidates, fn)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range candidates {
+			if releasing[fn] {
+				continue
+			}
+		blocks:
+			for bb := range llvmutil.BasicBlocks(fn) {
+				for inst := range llvmutil.Instructions(bb) {
+					if p.releases(inst) && !exits(inst) {
+						releasing[fn] = true
+						changed = true
+						break blocks
+					}
+				}
+			}
+		}
+	}
+}
+
+// releases reports whether inst may free an object that the function uses.
+func (p *rcPass) releases(inst llvm.Value) bool {
+	if inst.IsACallInst().IsNil() || !inst.CalledValue().IsAInlineAsm().IsNil() {
+		return p.mayFree(inst)
+	}
+	fn := inst.CalledValue().IsAFunction()
+	if fn.IsNil() {
+		targets := p.pointed[inst.CalledFunctionType()]
+		return len(targets) == 0 || slices.ContainsFunc(targets, func(fn llvm.Value) bool { return p.releasing[fn] })
+	}
+	if strings.HasPrefix(fn.Name(), "llvm.") {
+		return p.mayFree(inst)
+	}
+	return p.releasing[fn]
 }
 
 // exits reports whether inst is a call that does not return and is passed no
@@ -417,7 +472,7 @@ func (p *rcPass) function(fn llvm.Value) error {
 		stackVars = append(stackVars, stackVar{alloca, leaves})
 	}
 
-	held := p.needHold(loads, phis)
+	held := p.needHold(loads, phis, calls)
 	loads = slices.DeleteFunc(loads, func(v llvm.Value) bool { return !held[v] })
 	phis = slices.DeleteFunc(phis, func(v llvm.Value) bool { return !held[v] })
 	for _, inst := range loads {
@@ -666,8 +721,12 @@ func (p *rcPass) linkFrame(vars []stackVar) (llvm.Value, error) {
 // needHold returns the loads and phis that must hold a reference. One needs
 // none if nothing between it and the uses of its pointers can free an object.
 // A held value releases its previous value, so it counts as a free.
-func (p *rcPass) needHold(loads, phis []llvm.Value) map[llvm.Value]bool {
+func (p *rcPass) needHold(loads, phis, calls []llvm.Value) map[llvm.Value]bool {
 	held := map[llvm.Value]bool{}
+	// A call result is always held, and holding it releases the previous one.
+	for _, call := range calls {
+		held[call] = true
+	}
 	candidates := append(slices.Clone(loads), phis...)
 	preds := map[llvm.BasicBlock][]llvm.BasicBlock{}
 	for bb := range llvmutil.BasicBlocks(p.fn) {
@@ -691,7 +750,7 @@ func (p *rcPass) needHold(loads, phis []llvm.Value) map[llvm.Value]bool {
 // clean reports whether no instruction on a path from def to a use of its
 // pointers may free an object.
 func (p *rcPass) clean(def llvm.Value, held map[llvm.Value]bool, preds map[llvm.BasicBlock][]llvm.BasicBlock) bool {
-	frees := func(inst llvm.Value) bool { return held[inst] || p.mayFree(inst) }
+	frees := func(inst llvm.Value) bool { return held[inst] || p.releases(inst) }
 	defBlock := def.InstructionParent()
 	if !def.IsAPHINode().IsNil() {
 		// Held phis of the block are held after all of them.
@@ -731,7 +790,7 @@ func (p *rcPass) clean(def llvm.Value, held map[llvm.Value]bool, preds map[llvm.
 				// A store or return retains what it stores before releasing anything.
 				ends = append(ends, end{use, false})
 			case !use.IsACallInst().IsNil():
-				if p.mayFree(use) {
+				if p.releases(use) {
 					return false
 				}
 				if p.borrowed[use.CalledValue()] && !seen[use] {
