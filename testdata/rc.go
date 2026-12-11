@@ -6,6 +6,7 @@ package main
 import (
 	"reflect"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"unsafe"
 	"weak"
@@ -398,6 +399,118 @@ func bigObjects() int {
 	return total + smallObjects()
 }
 
+type selfRef struct {
+	me    *selfRef
+	other *node
+	count *int
+	value int
+	buf   []byte
+	next  atomic.Pointer[selfRef]
+}
+
+var selfFreed int
+
+func newSelf() *selfRef {
+	s := &selfRef{buf: make([]byte, 100)}
+	runtime.SetFinalizer(s, func(*selfRef) { selfFreed++ })
+	s.me = s
+	return s
+}
+
+// selfPointers stores pointers to an object into the object itself, directly,
+// through a field and atomically, and overwrites them.
+//
+//go:noinline
+func selfPointers() (weak.Pointer[selfRef], int) {
+	s := newSelf()
+	s.count = &s.value
+	s.me = &selfRef{}
+	s.me = s
+	s.other = &node{value: 1}
+	s.next.Store(s)
+	s.next.Swap(s)
+	s.next.CompareAndSwap(s, s)
+	s.next.CompareAndSwap(nil, &selfRef{})
+	t := newSelf()
+	t.next.Store(s)
+	s.next.Store(t)
+	t.next.Store(t)
+	return weak.Make(s), *s.count + s.other.value
+}
+
+type cell struct {
+	p     *cell
+	value int
+}
+
+// selfArrays keeps pointers into a slice in the slice itself and moves them
+// with copy, clear, append and reflect.
+//
+//go:noinline
+func selfArrays() int {
+	a := make([]cell, 4)
+	for i := range a {
+		a[i] = cell{&a[(i+1)%4], i}
+	}
+	copy(a[1:], a[:3])
+	b := make([]cell, 4)
+	copy(b, a)
+	reflect.Copy(reflect.ValueOf(b), reflect.ValueOf(a))
+	reflect.ValueOf(&b[0]).Elem().Set(reflect.ValueOf(a[1]))
+	total := b[0].p.value + b[3].p.value
+	clear(a)
+	c := make([]cell, 1, 1)
+	c[0].p = &c[0]
+	c = append(c, cell{value: 5})
+	total += c[0].p.value + c[1].value
+	c[0].p = &c[1]
+	return total
+}
+
+var (
+	oldArrayFreed int
+	grown         []cell
+)
+
+// selfAppend grows a slice whose element points into its old backing array.
+//
+//go:noinline
+func selfAppend() {
+	c := make([]cell, 1, 1)
+	runtime.SetFinalizer(&c[0], func(*cell) { oldArrayFreed++ })
+	c[0].p = &c[0]
+	grown = append(c, cell{})
+}
+
+func selfReferences() int {
+	selfFreed, oldArrayFreed = 0, 0
+	w, value := selfPointers()
+	result := value*100 + selfFreed*10
+	if w.Value() == nil {
+		result++
+	}
+	selfAppend()
+	// The old array lives while the new one points into it.
+	result = result*10 + oldArrayFreed
+	grown[0].p = nil
+	result = result*10 + oldArrayFreed
+	grown = nil
+	return result*1000 + selfArrays()
+}
+
+//go:noinline
+func buildString(n int) int {
+	var b strings.Builder
+	for range n {
+		b.WriteString("ab")
+	}
+	return b.Len()
+}
+
+func builders() int {
+	return buildString(10) + buildString(100000)
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -427,6 +540,8 @@ func main() {
 		{"weak", weakCycles},
 		{"handles", weakHandles},
 		{"big", bigObjects},
+		{"self", selfReferences},
+		{"builder", builders},
 		{"global", weakToGlobal},
 	} {
 		before := live()

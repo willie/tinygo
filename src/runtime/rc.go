@@ -161,10 +161,13 @@ func rcRetain(p unsafe.Pointer) {
 // rcRelease drops a reference to the object p points into, if any, and frees
 // the object when that was the last one.
 func rcRelease(p unsafe.Pointer) {
-	h := rcCounted(p)
-	if h == nil {
-		return
+	if h := rcCounted(p); h != nil {
+		rcReleaseObject(h)
 	}
+}
+
+// rcReleaseObject drops a reference to the object with header h.
+func rcReleaseObject(h *objHeader) {
 	if h.next != 0 {
 		h.next--
 		return
@@ -175,6 +178,43 @@ func rcRelease(p unsafe.Pointer) {
 	h.next = uintptr(unsafe.Pointer(rcDead))
 	rcDead = h
 	rcDrain()
+}
+
+// rcInObject reports whether the word at slot lies in the object with head
+// block head. Such a word pointing into its own object is not a reference.
+func rcInObject(slot uintptr, head gcBlock) bool {
+	// A slot below heapStart wraps around to a block above any head.
+	b := gcBlock((slot - heapStart) / bytesPerBlock)
+	if b >= head {
+		return b == head
+	}
+	if (head - 1).state() != blockStateTail {
+		return false
+	}
+	return b.findHead() == head
+}
+
+// rcRetainAt retains p for the memory word at slot, unless p points into the
+// object that holds slot.
+func rcRetainAt(slot, p unsafe.Pointer) {
+	h, head := rcObject(uintptr(p))
+	if rcDebug && h == nil && isOnHeap(uintptr(p)) {
+		runtimeFatal("rc: pointer to free memory")
+	}
+	if h != nil && !rcInObject(uintptr(slot), head) {
+		h.next++
+	}
+}
+
+// rcReleaseAt is rcRelease for the memory word at slot, which held p.
+func rcReleaseAt(slot, p unsafe.Pointer) {
+	h, head := rcObject(uintptr(p))
+	if rcDebug && h == nil && isOnHeap(uintptr(p)) {
+		runtimeFatal("rc: pointer to free memory")
+	}
+	if h != nil && !rcInObject(uintptr(slot), head) {
+		rcReleaseObject(h)
+	}
 }
 
 // rcDying clears the weak pointers to an object whose count reached zero.
@@ -219,7 +259,8 @@ func rcFree(h *objHeader) {
 	if h.layout.hasPointers() {
 		for i := uintptr(0); i < size/rcAlign; i++ {
 			if h.layout.isPointer(i) {
-				rcRelease(*(*unsafe.Pointer)(unsafe.Pointer(start + i*rcAlign)))
+				slot := unsafe.Pointer(start + i*rcAlign)
+				rcReleaseAt(slot, *(*unsafe.Pointer)(slot))
 			}
 		}
 	}
@@ -291,7 +332,7 @@ func rcClearUnits(dst unsafe.Pointer, units uintptr, layout gcLayout, first uint
 			slot := (*unsafe.Pointer)(unsafe.Add(dst, i*rcAlign))
 			old := *slot
 			*slot = nil
-			rcRelease(old)
+			rcReleaseAt(unsafe.Pointer(slot), old)
 		}
 	}
 	rcFreeing = freeing
@@ -325,7 +366,8 @@ func rcCopy(dst, src unsafe.Pointer, n uintptr) {
 			return
 		}
 		for i := uintptr(0); i < units; i++ {
-			if h, _ := rcObject(*(*uintptr)(unsafe.Add(src, i*rcAlign))); h != nil {
+			slot := uintptr(dst) + i*rcAlign
+			if h, head := rcObject(*(*uintptr)(unsafe.Add(src, i*rcAlign))); h != nil && !rcInObject(slot, head) {
 				h.next++
 			}
 		}
@@ -343,7 +385,7 @@ func rcCopyUnits(dst, src unsafe.Pointer, units uintptr, layout gcLayout, first 
 	// Retain everything before releasing anything. The ranges may overlap.
 	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
-			rcRetain(*(*unsafe.Pointer)(unsafe.Add(src, i*rcAlign)))
+			rcRetainAt(unsafe.Add(dst, i*rcAlign), *(*unsafe.Pointer)(unsafe.Add(src, i*rcAlign)))
 		}
 	}
 	if !release {
@@ -355,7 +397,8 @@ func rcCopyUnits(dst, src unsafe.Pointer, units uintptr, layout gcLayout, first 
 	rcFreeing = true
 	for i := uintptr(0); i < units; i++ {
 		if layout.isPointer(first + i) {
-			rcRelease(*(*unsafe.Pointer)(unsafe.Add(dst, i*rcAlign)))
+			slot := unsafe.Add(dst, i*rcAlign)
+			rcReleaseAt(slot, *(*unsafe.Pointer)(slot))
 		}
 	}
 	rcFreeing = freeing

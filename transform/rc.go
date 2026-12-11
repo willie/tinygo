@@ -13,7 +13,7 @@ import (
 )
 
 // rcFunctions are the runtime functions this pass inserts calls to.
-var rcFunctions = []string{"runtime.rcRetain", "runtime.rcRelease", "runtime.rcCopy", "runtime.rcClear", "runtime.rcDrain"}
+var rcFunctions = []string{"runtime.rcRetain", "runtime.rcRelease", "runtime.rcRetainAt", "runtime.rcReleaseAt", "runtime.rcCopy", "runtime.rcClear", "runtime.rcDrain"}
 
 // rcWrappers are runtime functions that only call llvm.memcpy, llvm.memmove
 // or llvm.memset. Calls to them are counted, so their bodies are not.
@@ -37,6 +37,7 @@ type rcPass struct {
 	uintptrType llvm.Type
 
 	retain, release, copy, clear, drain llvm.Value
+	retainAt, releaseAt                 llvm.Value          // for a word in memory, see heapSlot
 	owned                               map[llvm.Value]bool // allocators, which return an owned reference
 	skip                                map[llvm.Value]bool // functions that are not instrumented
 
@@ -56,6 +57,8 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 		targetData: llvm.NewTargetData(mod.DataLayout()),
 		retain:     mod.NamedFunction("runtime.rcRetain"),
 		release:    mod.NamedFunction("runtime.rcRelease"),
+		retainAt:   mod.NamedFunction("runtime.rcRetainAt"),
+		releaseAt:  mod.NamedFunction("runtime.rcReleaseAt"),
 		copy:       mod.NamedFunction("runtime.rcCopy"),
 		clear:      mod.NamedFunction("runtime.rcClear"),
 		drain:      mod.NamedFunction("runtime.rcDrain"),
@@ -66,7 +69,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 	p.ptrType = llvm.PointerType(p.ctx.Int8Type(), 0)
 	p.uintptrType = p.ctx.IntType(p.targetData.PointerSize() * 8)
 	alloc := mod.NamedFunction("runtime.alloc")
-	for _, fn := range []llvm.Value{p.retain, p.release, p.copy, p.clear, p.drain, alloc} {
+	for _, fn := range []llvm.Value{p.retain, p.release, p.retainAt, p.releaseAt, p.copy, p.clear, p.drain, alloc} {
 		if fn.IsNil() || fn.IsDeclaration() {
 			return []error{fmt.Errorf("-gc=rc: the runtime does not define the reference counting functions")}
 		}
@@ -256,35 +259,39 @@ func (p *rcPass) function(fn llvm.Value) error {
 			return err
 		}
 		p.before(inst)
+		addrs := make([]llvm.Value, len(leaves))
 		olds := make([]llvm.Value, len(leaves))
 		for i, leaf := range leaves {
-			p.call(p.retain, p.extract(value, leaf))
-			olds[i] = p.builder.CreateLoad(p.ptrType, p.address(dst, leaf), "rc.old")
+			addrs[i] = p.address(dst, leaf)
+			p.retainIn(dst, addrs[i], p.extract(value, leaf))
+			olds[i] = p.builder.CreateLoad(p.ptrType, addrs[i], "rc.old")
 		}
 		p.before(llvm.NextInstruction(inst))
-		for _, old := range olds {
-			p.call(p.release, old)
+		for i, old := range olds {
+			p.releaseIn(dst, addrs[i], old)
 		}
 	}
 
 	for _, inst := range swaps {
-		// The new value is the last operand of both instructions.
-		newValue := inst.Operand(inst.OperandsCount() - 1)
+		// The address is the first operand and the new value the last.
+		dst, newValue := inst.Operand(0), inst.Operand(inst.OperandsCount()-1)
 		p.before(inst)
-		p.call(p.retain, newValue)
+		p.retainIn(dst, dst, newValue)
 		next := llvm.NextInstruction(inst)
 		if inst.InstructionOpcode() == llvm.AtomicRMW {
-			// The reference that memory owned passes to the result.
-			if err := p.hold([]llvm.Value{inst}, next, true); err != nil {
+			// Memory may not have counted the old value, so the result is
+			// retained before memory gives up its reference.
+			if err := p.hold([]llvm.Value{inst}, next, false); err != nil {
 				return err
 			}
+			p.releaseIn(dst, dst, inst)
 			continue
 		}
 		// A compare-and-swap that fails did not store the new value.
 		p.before(next)
 		old := p.builder.CreateExtractValue(inst, 0, "rc.old")
 		swapped := p.builder.CreateExtractValue(inst, 1, "rc.swapped")
-		p.call(p.release, p.builder.CreateSelect(swapped, old, newValue, "rc.dropped"))
+		p.releaseIn(dst, dst, p.builder.CreateSelect(swapped, old, newValue, "rc.dropped"))
 	}
 
 	for _, inst := range copies {
@@ -506,11 +513,49 @@ func (p *rcPass) before(inst llvm.Value) {
 	}
 }
 
+// heapSlot reports whether ptr may point into a heap object. A pointer word
+// in a heap object that points into the same object is not a reference.
+func heapSlot(ptr llvm.Value) bool {
+	for {
+		switch {
+		case !ptr.IsAAllocaInst().IsNil(), !ptr.IsAGlobalValue().IsNil():
+			return false
+		case !ptr.IsAGetElementPtrInst().IsNil():
+			ptr = ptr.Operand(0)
+		case !ptr.IsAConstantExpr().IsNil() && ptr.Opcode() == llvm.GetElementPtr:
+			ptr = ptr.Operand(0)
+		default:
+			return true
+		}
+	}
+}
+
+// retainIn retains value, which is stored at addr in the memory dst points into.
+func (p *rcPass) retainIn(dst, addr, value llvm.Value) {
+	if heapSlot(dst) {
+		p.call(p.retainAt, addr, value)
+	} else {
+		p.call(p.retain, value)
+	}
+}
+
+// releaseIn releases value, which was stored at addr in the memory dst points into.
+func (p *rcPass) releaseIn(dst, addr, value llvm.Value) {
+	if heapSlot(dst) {
+		p.call(p.releaseAt, addr, value)
+	} else {
+		p.call(p.release, value)
+	}
+}
+
 // call calls a runtime function at the builder's position. Runtime functions
 // take a trailing context parameter, which is unused.
 func (p *rcPass) call(fn llvm.Value, args ...llvm.Value) {
 	if (fn == p.retain || fn == p.release) && !args[0].IsAConstant().IsNil() {
 		return // constants never point into the heap
+	}
+	if (fn == p.retainAt || fn == p.releaseAt) && !args[1].IsAConstant().IsNil() {
+		return
 	}
 	args = append(args, llvm.Undef(p.ptrType))
 	p.builder.CreateCall(fn.GlobalValueType(), fn, args, "")
