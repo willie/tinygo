@@ -24,3 +24,16 @@ int roundtrip(void) {
 	tinygo_release(box);
 	return value;
 }
+
+// borrow owns the references that boxSame and heldBox return.
+int borrow(void) {
+	void *box = makeBox(9);
+	void *same = boxSame(box);
+	tinygo_release(box);
+	int value = boxValue(same);
+	tinygo_release(same);
+	void *held = heldBox();
+	value += boxValue(held);
+	tinygo_release(held);
+	return value;
+}

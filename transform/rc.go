@@ -37,10 +37,12 @@ type rcPass struct {
 	uintptrType llvm.Type
 
 	retain, release, copy, clear, drain llvm.Value
-	retainAt, releaseAt                 llvm.Value          // for a word in memory, see heapSlot
-	owned                               map[llvm.Value]bool // allocators, which return an owned reference
-	skip                                map[llvm.Value]bool // functions that are not instrumented
-	borrowed                            map[llvm.Value]bool // functions that return a borrowed pointer
+	retainAt, releaseAt                 llvm.Value                 // for a word in memory, see heapSlot
+	owned                               map[llvm.Value]bool        // allocators, which return an owned reference
+	skip                                map[llvm.Value]bool        // functions that are not instrumented
+	borrowed                            map[llvm.Value]bool        // functions that return a borrowed pointer
+	freeing                             map[llvm.Value]bool        // functions that may free an object, see findFreeing
+	pointed                             map[llvm.Type][]llvm.Value // functions a function pointer may call, by type
 
 	// Per function.
 	fn         llvm.Value
@@ -78,6 +80,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 	p.owned[alloc] = true
 	p.skip = p.uninstrumented()
 	p.borrowed = p.borrowingFunctions()
+	p.findFreeing()
 
 	var functions []llvm.Value
 	noCapture := llvm.AttributeKindID(llvmutil.NoCaptureAttrName())
@@ -88,7 +91,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 			for i := 1; i <= fn.ParamsCount(); i++ {
 				fn.RemoveEnumAttributeAtIndex(i, noCapture)
 			}
-		case !p.skip[fn]:
+		case p.freeing[fn] && !p.skip[fn]:
 			functions = append(functions, fn)
 		}
 	}
@@ -97,7 +100,13 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 		if err := p.function(fn); err != nil {
 			errs = append(errs, err)
 		}
-		// Counting reads and writes memory that the function did not before.
+	}
+	for fn := range llvmutil.Functions(mod) {
+		if fn.IsDeclaration() || p.skip[fn] {
+			continue
+		}
+		// Counting reads and writes memory that the function did not before,
+		// and functions it calls may now free.
 		for _, name := range rcStaleAttributes {
 			kind := llvm.AttributeKindID(name)
 			for i := -1; i <= fn.ParamsCount(); i++ {
@@ -131,7 +140,8 @@ func (p *rcPass) uninstrumented() map[llvm.Value]bool {
 // into an object one of their pointer parameters points into, or is nil. Such
 // a result needs no reference of its own. The caller holds the argument, or
 // got it from a value it holds, until it computes the argument again or
-// returns, and a result used after that passes through a phi, which is held.
+// returns. A result used after that passes through a phi, which is then held,
+// because the hold that recomputes the argument counts as a free.
 func (p *rcPass) borrowingFunctions() map[llvm.Value]bool {
 	borrowed := map[llvm.Value]bool{}
 	for fn := range llvmutil.Functions(p.mod) {
@@ -140,17 +150,106 @@ func (p *rcPass) borrowingFunctions() map[llvm.Value]bool {
 			continue
 		}
 		// A caller through a function pointer expects an owned result.
-		direct := true
-		for _, use := range getUses(fn) {
-			if use.IsACallInst().IsNil() || use.CalledValue() != fn {
-				direct = false
-			}
-		}
-		if direct && returnsParamPointer(fn) {
+		if directOnly(fn) && returnsParamPointer(fn) {
 			borrowed[fn] = true
 		}
 	}
 	return borrowed
+}
+
+// directOnly reports whether fn is only called directly, from this module.
+func directOnly(fn llvm.Value) bool {
+	if l := fn.Linkage(); l != llvm.InternalLinkage && l != llvm.PrivateLinkage {
+		return false
+	}
+	for _, use := range getUses(fn) {
+		if use.IsACallInst().IsNil() || use.CalledValue() != fn {
+			return false
+		}
+	}
+	return true
+}
+
+// findFreeing finds the functions that may free an object. The others store
+// no pointer, copy or clear no memory, and call only each other or exits. Every object alive when one of them is called is alive
+// when it returns, so they are not instrumented and their results are borrowed.
+func (p *rcPass) findFreeing() {
+	freeing := map[llvm.Value]bool{}
+	p.freeing = freeing
+	p.pointed = map[llvm.Type][]llvm.Value{}
+	var candidates []llvm.Value
+	for fn := range llvmutil.Functions(p.mod) {
+		if !directOnly(fn) {
+			t := fn.GlobalValueType()
+			p.pointed[t] = append(p.pointed[t], fn)
+		}
+		// A caller through a function pointer expects owned results.
+		if fn.IsDeclaration() || p.skip[fn] || p.owned[fn] ||
+			typeHasPointers(fn.GlobalValueType().ReturnType()) && !directOnly(fn) {
+			freeing[fn] = true
+		} else {
+			candidates = append(candidates, fn)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range candidates {
+			if freeing[fn] {
+				continue
+			}
+		blocks:
+			for bb := range llvmutil.BasicBlocks(fn) {
+				for inst := range llvmutil.Instructions(bb) {
+					if p.mayFree(inst) && !exits(inst) {
+						freeing[fn] = true
+						changed = true
+						break blocks
+					}
+				}
+			}
+		}
+	}
+}
+
+// exits reports whether inst is a call that does not return and is passed no
+// pointer the caller holds. What it frees is not used again.
+func exits(inst llvm.Value) bool {
+	if inst.IsACallInst().IsNil() || llvm.NextInstruction(inst).IsAUnreachableInst().IsNil() {
+		return false
+	}
+	for i := range inst.OperandsCount() - 1 {
+		if arg := inst.Operand(i); typeHasPointers(arg.Type()) && arg.IsAConstant().IsNil() {
+			return false
+		}
+	}
+	return true
+}
+
+// mayFree reports whether inst may free an object.
+func (p *rcPass) mayFree(inst llvm.Value) bool {
+	switch {
+	case !inst.IsAStoreInst().IsNil():
+		return typeHasPointers(inst.Operand(0).Type())
+	case inst.InstructionOpcode() == llvm.AtomicRMW, inst.InstructionOpcode() == llvm.AtomicCmpXchg:
+		return inst.Operand(1).Type().TypeKind() == llvm.PointerTypeKind
+	case !inst.IsAInvokeInst().IsNil():
+		return true
+	case !inst.IsACallInst().IsNil():
+		fn := inst.CalledValue().IsAFunction()
+		if fn.IsNil() {
+			if !inst.CalledValue().IsAInlineAsm().IsNil() {
+				return true
+			}
+			// A call through a function pointer of another type is undefined in LLVM.
+			targets := p.pointed[inst.CalledFunctionType()]
+			return len(targets) == 0 || slices.ContainsFunc(targets, func(fn llvm.Value) bool { return p.freeing[fn] })
+		}
+		if name := fn.Name(); strings.HasPrefix(name, "llvm.") {
+			return strings.HasPrefix(name, "llvm.memcpy.") || strings.HasPrefix(name, "llvm.memmove.") || strings.HasPrefix(name, "llvm.memset.")
+		}
+		return p.freeing[fn]
+	}
+	return false
 }
 
 // returnsParamPointer reports whether every return of fn returns nil or a
@@ -236,6 +335,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 					// Other intrinsics do not produce heap pointers.
 				case p.borrowed[inst.CalledValue()]:
 					// See borrowingFunctions.
+				case !p.mayFree(inst) && typeHasPointers(inst.Type()):
+					// See findFreeing. The result is treated like a loaded pointer.
+					loads = append(loads, inst)
 				case inst.Type().TypeKind() != llvm.VoidTypeKind && typeHasPointers(inst.Type()):
 					calls = append(calls, inst)
 				}
@@ -282,6 +384,9 @@ func (p *rcPass) function(fn llvm.Value) error {
 		stackVars = append(stackVars, stackVar{alloca, leaves})
 	}
 
+	held := p.needHold(loads, phis)
+	loads = slices.DeleteFunc(loads, func(v llvm.Value) bool { return !held[v] })
+	phis = slices.DeleteFunc(phis, func(v llvm.Value) bool { return !held[v] })
 	for _, inst := range loads {
 		if err := p.hold([]llvm.Value{inst}, llvm.NextInstruction(inst), false); err != nil {
 			return err
@@ -392,6 +497,114 @@ func (p *rcPass) function(fn llvm.Value) error {
 		}
 	}
 	return nil
+}
+
+// needHold returns the loads and phis that must hold a reference. One needs
+// none if nothing between it and the uses of its pointers can free an object.
+// A held value releases its previous value, so it counts as a free.
+func (p *rcPass) needHold(loads, phis []llvm.Value) map[llvm.Value]bool {
+	held := map[llvm.Value]bool{}
+	candidates := append(slices.Clone(loads), phis...)
+	preds := map[llvm.BasicBlock][]llvm.BasicBlock{}
+	for bb := range llvmutil.BasicBlocks(p.fn) {
+		term := bb.LastInstruction()
+		for i := range term.SuccessorsCount() {
+			preds[term.Successor(i)] = append(preds[term.Successor(i)], bb)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, v := range candidates {
+			if !held[v] && !p.clean(v, held, preds) {
+				held[v] = true
+				changed = true
+			}
+		}
+	}
+	return held
+}
+
+// clean reports whether no instruction on a path from def to a use of its
+// pointers may free an object.
+func (p *rcPass) clean(def llvm.Value, held map[llvm.Value]bool, preds map[llvm.BasicBlock][]llvm.BasicBlock) bool {
+	frees := func(inst llvm.Value) bool { return held[inst] || p.mayFree(inst) }
+	defBlock := def.InstructionParent()
+	if !def.IsAPHINode().IsNil() {
+		// Held phis of the block are held after all of them.
+		for inst := defBlock.FirstInstruction(); !inst.IsAPHINode().IsNil(); inst = llvm.NextInstruction(inst) {
+			if held[inst] {
+				return false
+			}
+		}
+	}
+	// An end is an instruction that uses the pointers, or the end of a block
+	// that passes them to a phi.
+	type end struct {
+		inst      llvm.Value
+		inclusive bool
+	}
+	var ends []end
+	values := []llvm.Value{def}
+	seen := map[llvm.Value]bool{def: true}
+	for len(values) != 0 {
+		v := values[len(values)-1]
+		values = values[:len(values)-1]
+		for _, use := range getUses(v) {
+			switch {
+			case !use.IsAPHINode().IsNil():
+				for i := range use.IncomingCount() {
+					if use.IncomingValue(i) == v {
+						ends = append(ends, end{use.IncomingBlock(i).LastInstruction(), true})
+					}
+				}
+			case !use.IsAGetElementPtrInst().IsNil(), !use.IsABitCastInst().IsNil(),
+				!use.IsASelectInst().IsNil(), !use.IsAExtractValueInst().IsNil(), !use.IsAInsertValueInst().IsNil():
+				if typeHasPointers(use.Type()) && !seen[use] {
+					seen[use] = true
+					values = append(values, use)
+				}
+			case !use.IsALoadInst().IsNil(), !use.IsAStoreInst().IsNil(), !use.IsAICmpInst().IsNil(), !use.IsAReturnInst().IsNil():
+				// A store or return retains what it stores before releasing anything.
+				ends = append(ends, end{use, false})
+			case !use.IsACallInst().IsNil():
+				if p.mayFree(use) {
+					return false
+				}
+				if p.borrowed[use.CalledValue()] && !seen[use] {
+					seen[use] = true
+					values = append(values, use)
+				}
+				ends = append(ends, end{use, false})
+			default:
+				return false
+			}
+		}
+	}
+	// Walk back from each end to def.
+	visited := map[llvm.BasicBlock]bool{}
+	for len(ends) != 0 {
+		e := ends[len(ends)-1]
+		ends = ends[:len(ends)-1]
+		inst := e.inst
+		if !e.inclusive {
+			inst = llvm.PrevInstruction(inst)
+		}
+		for ; !inst.IsNil() && inst != def; inst = llvm.PrevInstruction(inst) {
+			if frees(inst) {
+				return false
+			}
+		}
+		if inst == def {
+			continue
+		}
+		for _, pred := range preds[e.inst.InstructionParent()] {
+			if !visited[pred] {
+				visited[pred] = true
+				ends = append(ends, end{pred.LastInstruction(), true})
+			}
+		}
+	}
+	return true
 }
 
 // defined returns the constant c with its undefined pointers replaced by nil,

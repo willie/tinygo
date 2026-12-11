@@ -6,7 +6,10 @@ void keep(void *p);
 void *kept(void);
 void drop(void);
 int roundtrip(void);
+int borrow(void);
 
 // Exported by main.go.
 void *makeBox(int value);
 int boxValue(void *p);
+void *boxSame(void *p);
+void *heldBox(void);

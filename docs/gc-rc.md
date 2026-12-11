@@ -19,9 +19,16 @@ and `src/runtime/rc_weak.go`. Program tests are `testdata/rc.go`,
 ## Rules a program sees
 
 - Memory owns one reference for each pointer stored in it.
-- A pointer a function loaded or got from a call stays alive until the
-  function returns. Setting a local variable to nil frees nothing before
-  then.
+- A pointer a function loaded or got from a call stays alive at least until
+  its last use. If something between the two could free an object (a pointer
+  store, a copy, a call to a function that might free), it stays alive until
+  the function returns. Setting a local variable to nil frees nothing.
+- A function that frees nothing (no pointer stores, copies, or calls to
+  functions that might) is not counted, and returns pointers without a
+  reference. A call through a function pointer is assumed to reach a function
+  of its type whose address the program takes. Calling a function through a
+  pointer of another type, with `unsafe`, breaks this.
+- An exported function always returns an owned reference to C.
 - A pointer from an object into itself is not counted, so such an object is
   freed normally. `strings.Builder` is one.
 - A cycle of two or more objects is never freed. Make one link a
@@ -87,17 +94,16 @@ Measured on an Apple Silicon Mac at `-opt=2`.
 | Allocate and free a small object | 12 ns | 12 to 13 ns |
 | Store a pointer into the heap | 3.3 ns | under 1 ns |
 | Store a pointer into the middle of a 64000-element slice | 8 ns | under 1 ns |
-| Map insert | about 350 ns | about 40 ns |
-| Map lookup | about 5x the instructions | |
-| Map range | about 17x to 20x the instructions | |
+| Map insert, maps of 8 to 100000 `int` keys | 65 to 170 ns | 15 to 53 ns |
+| Map lookup | 17 to 37 ns | 10 to 27 ns |
+| Map range, per element | 21 to 32 ns | 5 to 7 ns |
 
 Open:
 
-- **Maps.** `src/runtime/hashmap.go` is counted like user code. Each insert
-  still does about 36 retain and release pairs on pointers the function
-  already holds (bucket loads, the loop's phis) and about 5 typed copies.
-  Removing them needs a rule in the pass for not holding a load or phi whose
-  base object is already held.
+- **Maps.** `src/runtime/hashmap.go` is counted like user code. What is
+  left is pointers held across calls that might free: slot addresses passed
+  to the typed copies of keys and values, the bucket loop's phis in
+  `hashmapSet`, and the key's hash function when it hashes strings.
 - **Stores.** The self-pointer check costs 1.5 ns on each heap store.
 - **Weak pointers.** While any weak pointer is alive, every free costs 5 to
   7% more. Weak pointers to many different offsets of one object are
@@ -165,11 +171,12 @@ behavior Go leaves to the collector:
 - **Destruction is deterministic.** Finalizers and cleanups run at a known
   point on a known goroutine. Memory use follows the program instead of the
   collector's pacing, and there are no collection pauses.
-- **Locals live longer.** A reference lasts until the function returns, not
-  until its last use.
-- **Every pointer store and load does work.** The collector charges for
+- **Locals may live longer.** A reference lasts until the function returns
+  when something between its load and its last use might free.
+- **Pointer stores and many loads do work.** The collector charges for
   allocation and a write barrier during marking. Counting charges on each
-  pointer copy, all the time. The table above shows the size of it.
+  pointer store, and on each load held across a possible free, all the time.
+  The table above shows the size of it.
 - **Concurrency is where it does not fit.** Go shares memory between
   goroutines that can be preempted anywhere. Counting that safely needs
   atomic counts and an answer to the load and retain race above.

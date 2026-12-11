@@ -543,6 +543,43 @@ func mapLookups() int {
 	return total
 }
 
+var dropFreed int
+
+func newDropped() *node {
+	n := &node{left: &node{value: 5}}
+	runtime.SetFinalizer(n.left, func(*node) { dropFreed++ })
+	return n
+}
+
+// keepLoaded uses a loaded pointer after a store drops its object, so the
+// object lives until the function returns.
+//
+//go:noinline
+func keepLoaded() int {
+	n := newDropped()
+	left := n.left
+	n.left = nil
+	return left.value*10 + dropFreed
+}
+
+// dropLoaded uses a loaded pointer only before the store, so the store frees
+// its object.
+//
+//go:noinline
+func dropLoaded() int {
+	n := newDropped()
+	value := n.left.value
+	n.left = nil
+	return value*10 + dropFreed
+}
+
+func drops() int {
+	dropFreed = 0
+	kept := keepLoaded()
+	dropFreed = 0
+	return kept*100 + dropLoaded()
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -576,6 +613,7 @@ func main() {
 		{"builder", builders},
 		{"lookups", mapLookups},
 		{"global", weakToGlobal},
+		{"drops", drops},
 	} {
 		before := live()
 		result := c.run()

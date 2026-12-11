@@ -33,6 +33,8 @@ define void @runtime.rcDrain(ptr %context) #0 {
   ret void
 }
 
+declare void @external(ptr)
+
 ; The result points into the object of %p on every path, so it is borrowed.
 define internal ptr @main.field(ptr %p, i1 %c, ptr %context) {
 entry:
@@ -46,9 +48,10 @@ b:
   ret ptr null
 }
 
-; One path returns a loaded pointer, so the result is owned.
+; It may free and one path returns a loaded pointer, so the result is owned.
 define internal ptr @main.loaded(ptr %p, i1 %c, ptr %context) {
 entry:
+  call void @external(ptr null)
   br i1 %c, label %a, label %b
 
 a:
@@ -67,12 +70,56 @@ define internal ptr @main.indirect(ptr %p, ptr %context) {
 
 @main.fn = global ptr @main.indirect
 
-; The borrowed result is not held, the owned one is, and so is the phi.
+; C may call it, and C expects an owned result.
+define ptr @main.exported(ptr %p, ptr %context) {
+  ret ptr %p
+}
+
+; It frees nothing, so it is not instrumented and its result is borrowed.
+define internal ptr @main.get(ptr %p, ptr %context) {
+  %l = load ptr, ptr %p, align 4
+  ret ptr %l
+}
+
+; A call that does not return does not make a function free.
+define internal ptr @main.checked(ptr %p, ptr %context) {
+entry:
+  %isnil = icmp eq ptr %p, null
+  br i1 %isnil, label %throw, label %ok
+
+throw:
+  call void @external(ptr null)
+  unreachable
+
+ok:
+  %l = load ptr, ptr %p, align 4
+  ret ptr %l
+}
+
+; The call that does not return is passed a pointer it may free and use.
+define internal ptr @main.throws(ptr %p, ptr %context) {
+entry:
+  %l = load ptr, ptr %p, align 4
+  %isnil = icmp eq ptr %l, null
+  br i1 %isnil, label %ok, label %throw
+
+throw:
+  call void @external(ptr %l)
+  unreachable
+
+ok:
+  ret ptr %l
+}
+
+; The borrowed result of field is not held. The owned results of loaded,
+; indirect and exported are. The phi and the result of checked are stored
+; before anything frees, so they are not held.
 define void @main.caller(ptr %p, i1 %c, ptr %context) {
 entry:
   %f = call ptr @main.field(ptr %p, i1 %c, ptr undef)
   %l = call ptr @main.loaded(ptr %p, i1 %c, ptr undef)
   %i = call ptr @main.indirect(ptr %p, ptr undef)
+  %e = call ptr @main.exported(ptr %p, ptr undef)
   br i1 %c, label %a, label %b
 
 a:
@@ -81,6 +128,89 @@ a:
 b:
   %phi = phi ptr [ %f, %entry ], [ %l, %a ]
   store ptr %phi, ptr %p, align 4
+  %g = call ptr @main.checked(ptr %p, ptr undef)
+  store ptr %g, ptr %p, align 4
+  ret void
+}
+
+; %a is used before anything may free, so it is not held. %b is used after a
+; call that may free, %g after a store, and %d by a call that may free.
+define void @main.window(ptr %p, ptr %q, ptr %context) {
+  %a = load ptr, ptr %p, align 4
+  %av = load i32, ptr %a, align 4
+  %b = load ptr, ptr %p, align 4
+  call void @external(ptr null)
+  %bv = load i32, ptr %b, align 4
+  %g = call ptr @main.get(ptr %p, ptr undef)
+  store ptr null, ptr %q, align 4
+  %gv = load i32, ptr %g, align 4
+  %d = call ptr @main.get(ptr %p, ptr undef)
+  call void @external(ptr %d)
+  ret void
+}
+
+; Walking a list frees nothing, so neither the phi nor the load is held.
+define void @main.walk(ptr %n, ptr %context) {
+entry:
+  br label %loop
+
+loop:
+  %cur = phi ptr [ %n, %entry ], [ %next, %body ]
+  %done = icmp eq ptr %cur, null
+  br i1 %done, label %exit, label %body
+
+body:
+  %next = load ptr, ptr %cur, align 4
+  br label %loop
+
+exit:
+  call void @external(ptr null)
+  ret void
+}
+
+; The body may free, so %cur is held. %other is held with it, because a phi
+; is held after all phis of its block. %next only goes to the phi.
+define void @main.walkFreeing(ptr %n, ptr %context) {
+entry:
+  br label %loop
+
+loop:
+  %cur = phi ptr [ %n, %entry ], [ %next, %body ]
+  %other = phi ptr [ %n, %entry ], [ %cur, %body ]
+  %done = icmp eq ptr %cur, %other
+  br i1 %done, label %exit, label %body
+
+body:
+  call void @external(ptr null)
+  %next = load ptr, ptr %cur, align 4
+  br label %loop
+
+exit:
+  ret void
+}
+
+; Of the functions whose address is taken, those of the type of %f free
+; nothing and that of the type of %g may free.
+define internal i1 @main.equal(ptr %a, ptr %b, ptr %context) {
+  %eq = icmp eq ptr %a, %b
+  ret i1 %eq
+}
+
+define internal void @main.drop(ptr %a, ptr %context) {
+  call void @external(ptr %a)
+  ret void
+}
+
+@main.equalFn = global ptr @main.equal
+@main.dropFn = global ptr @main.drop
+
+define void @main.pointers(ptr %p, ptr %f, ptr %g, ptr %context) {
+  %a = load ptr, ptr %p, align 4
+  %eq = call i1 %f(ptr %a, ptr %a, ptr undef)
+  %av = load i32, ptr %a, align 4
+  %b = load ptr, ptr %p, align 4
+  call void %g(ptr null, ptr undef)
+  %bv = load i32, ptr %b, align 4
   ret void
 }
 

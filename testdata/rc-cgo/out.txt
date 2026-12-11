@@ -3,5 +3,8 @@ freed 42
 C dropped it
 freed 7
 roundtrip 7
+freed 9
+borrow 14
+freed 5
 cleanup ran
 done

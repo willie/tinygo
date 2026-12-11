@@ -36,6 +36,26 @@ func boxValue(p unsafe.Pointer) C.int {
 	return C.int((*box)(p).value)
 }
 
+var held *box
+
+// boxSame and heldBox return a pointer they did not create. C owns the result.
+//
+//export boxSame
+func boxSame(p unsafe.Pointer) unsafe.Pointer {
+	return p
+}
+
+//export heldBox
+func heldBox() unsafe.Pointer {
+	return unsafe.Pointer(held)
+}
+
+//go:noinline
+func borrow() {
+	held = newBox(5)
+	println("borrow", C.borrow())
+}
+
 //go:noinline
 func cleanup() {
 	b := &box{value: 1}
@@ -57,6 +77,8 @@ func main() {
 	C.drop()
 	println("C dropped it")
 	println("roundtrip", C.roundtrip())
+	borrow()
+	held = nil
 	cleanup()
 	println("done")
 }
