@@ -41,7 +41,18 @@ func rcEntry(chunk gcBlock) *rcChunkEntry {
 // most to the end of the chunk of b and then reads the table.
 func rcFindHead(b gcBlock) gcBlock {
 	head := b
-	for last := b | (rcChunk - 1); ; {
+	last := b | (rcChunk - 1)
+	// The entry is current while the last block of the chunk is a tail.
+	if last < endBlock && b.state() == blockStateTail && last.state() == blockStateTail {
+		if e := rcEntry(last / rcChunk); e.start <= b {
+			head = e.head
+			if rcDebug && head != b.walkToHead() {
+				runtimeFatal("rc: wrong object head")
+			}
+			return head
+		}
+	}
+	for {
 		if head > last {
 			head = rcEntry(last / rcChunk).head
 			break
@@ -161,6 +172,14 @@ func rcRetain(p unsafe.Pointer) {
 // rcRelease drops a reference to the object p points into, if any, and frees
 // the object when that was the last one.
 func rcRelease(p unsafe.Pointer) {
+	// The check is inlined where the compiler releases a held value.
+	if p != nil {
+		rcReleasePointer(p)
+	}
+}
+
+//go:noinline
+func rcReleasePointer(p unsafe.Pointer) {
 	if h := rcCounted(p); h != nil {
 		rcReleaseObject(h)
 	}

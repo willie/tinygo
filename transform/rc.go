@@ -40,6 +40,7 @@ type rcPass struct {
 	retainAt, releaseAt                 llvm.Value          // for a word in memory, see heapSlot
 	owned                               map[llvm.Value]bool // allocators, which return an owned reference
 	skip                                map[llvm.Value]bool // functions that are not instrumented
+	borrowed                            map[llvm.Value]bool // functions that return a borrowed pointer
 
 	// Per function.
 	fn         llvm.Value
@@ -76,6 +77,7 @@ func InsertReferenceCounts(mod llvm.Module) []error {
 	}
 	p.owned[alloc] = true
 	p.skip = p.uninstrumented()
+	p.borrowed = p.borrowingFunctions()
 
 	var functions []llvm.Value
 	noCapture := llvm.AttributeKindID(llvmutil.NoCaptureAttrName())
@@ -123,6 +125,58 @@ func (p *rcPass) uninstrumented() map[llvm.Value]bool {
 		}
 	}
 	return skip
+}
+
+// borrowingFunctions returns the functions whose pointer result always points
+// into an object one of their pointer parameters points into, or is nil. Such
+// a result needs no reference of its own. The caller holds the argument, or
+// got it from a value it holds, until it computes the argument again or
+// returns, and a result used after that passes through a phi, which is held.
+func (p *rcPass) borrowingFunctions() map[llvm.Value]bool {
+	borrowed := map[llvm.Value]bool{}
+	for fn := range llvmutil.Functions(p.mod) {
+		if fn.IsDeclaration() || p.skip[fn] || p.owned[fn] ||
+			fn.GlobalValueType().ReturnType().TypeKind() != llvm.PointerTypeKind {
+			continue
+		}
+		// A caller through a function pointer expects an owned result.
+		direct := true
+		for _, use := range getUses(fn) {
+			if use.IsACallInst().IsNil() || use.CalledValue() != fn {
+				direct = false
+			}
+		}
+		if direct && returnsParamPointer(fn) {
+			borrowed[fn] = true
+		}
+	}
+	return borrowed
+}
+
+// returnsParamPointer reports whether every return of fn returns nil or a
+// getelementptr or cast chain on one of its parameters.
+func returnsParamPointer(fn llvm.Value) bool {
+	for bb := range llvmutil.BasicBlocks(fn) {
+		ret := bb.LastInstruction()
+		if ret.IsAReturnInst().IsNil() {
+			continue
+		}
+		v := ret.Operand(0)
+		for {
+			if !v.IsAGetElementPtrInst().IsNil() || !v.IsABitCastInst().IsNil() {
+				v = v.Operand(0)
+				continue
+			}
+			break
+		}
+		if v.IsNull() {
+			continue
+		}
+		if v.IsAArgument().IsNil() || v.Type().TypeKind() != llvm.PointerTypeKind {
+			return false
+		}
+	}
+	return true
 }
 
 // function instruments one function.
@@ -180,6 +234,8 @@ func (p *rcPass) function(fn llvm.Value) error {
 					clears = append(clears, inst)
 				case strings.HasPrefix(name, "llvm."):
 					// Other intrinsics do not produce heap pointers.
+				case p.borrowed[inst.CalledValue()]:
+					// See borrowingFunctions.
 				case inst.Type().TypeKind() != llvm.VoidTypeKind && typeHasPointers(inst.Type()):
 					calls = append(calls, inst)
 				}
@@ -316,7 +372,7 @@ func (p *rcPass) function(fn llvm.Value) error {
 
 	for _, ret := range rets {
 		p.before(ret)
-		if ret.OperandsCount() != 0 {
+		if ret.OperandsCount() != 0 && !p.borrowed[fn] {
 			value := ret.Operand(0)
 			leaves, err := p.leaves(ret, value.Type())
 			if err != nil {
@@ -481,12 +537,16 @@ func (p *rcPass) hold(values []llvm.Value, next llvm.Value, owned bool) error {
 	// value may be the new pointer of another.
 	p.before(next)
 	olds := make([]llvm.Value, len(all))
+	null := llvm.ConstNull(p.ptrType)
 	for i, h := range all {
 		ptr := p.extract(h.value, h.leaf)
-		if !owned {
-			p.call(p.retain, ptr)
-		}
 		olds[i] = p.builder.CreateLoad(p.ptrType, h.slot, "rc.prev")
+		if !owned {
+			// A value held again, as in a loop, needs no new reference.
+			same := p.builder.CreateICmp(llvm.IntEQ, ptr, olds[i], "rc.same")
+			p.call(p.retain, p.builder.CreateSelect(same, null, ptr, ""))
+			olds[i] = p.builder.CreateSelect(same, null, olds[i], "")
+		}
 		p.builder.CreateStore(ptr, h.slot)
 	}
 	for _, old := range olds {

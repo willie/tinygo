@@ -329,10 +329,10 @@ func hashmapSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, hash uint3
 func hashmapStoreKey(m *hashmap, slotKey, key unsafe.Pointer) {
 	if m.flags&hashmapFlagIndirectKey != 0 {
 		p := alloc(m.keySize, hashmapType(m).keyLayout)
-		memcpy(p, key, m.keySize)
+		hashmapMoveKey(m, p, key)
 		*(*unsafe.Pointer)(slotKey) = p
 	} else {
-		memcpy(slotKey, key, m.keySize)
+		hashmapMoveKey(m, slotKey, key)
 	}
 }
 
@@ -347,9 +347,27 @@ func hashmapStoreValue(m *hashmap, slotValue, value unsafe.Pointer) {
 			p = alloc(m.valueSize, hashmapType(m).valueLayout)
 			*(*unsafe.Pointer)(slotValue) = p
 		}
-		memcpy(p, value, m.valueSize)
+		hashmapMoveValue(m, p, value)
 	} else {
-		memcpy(slotValue, value, m.valueSize)
+		hashmapMoveValue(m, slotValue, value)
+	}
+}
+
+// hashmapMoveKey and hashmapMoveValue copy one key or value. Reference
+// counting needs their layout, also outside the heap.
+func hashmapMoveKey(m *hashmap, dst, src unsafe.Pointer) {
+	if rcEnabled {
+		rcMemmove(dst, src, m.keySize, hashmapType(m).keyLayout)
+	} else {
+		memcpy(dst, src, m.keySize)
+	}
+}
+
+func hashmapMoveValue(m *hashmap, dst, src unsafe.Pointer) {
+	if rcEnabled {
+		rcMemmove(dst, src, m.valueSize, hashmapType(m).valueLayout)
+	} else {
+		memcpy(dst, src, m.valueSize)
 	}
 }
 
@@ -465,7 +483,7 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 				if m.keyEqual(key, hashmapSlotKeyData(m, slotKey), m.keySize) {
 					// Found the key, copy it.
 					slotValue := hashmapSlotValue(m, bucket, i)
-					memcpy(value, hashmapSlotValueData(m, slotValue), m.valueSize)
+					hashmapMoveValue(m, value, hashmapSlotValueData(m, slotValue))
 					return true
 				}
 			}
@@ -474,7 +492,11 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 	}
 
 	// Did not find the key.
-	memzero(value, m.valueSize)
+	if rcEnabled {
+		rcMemzero(value, m.valueSize, hashmapType(m).valueLayout)
+	} else {
+		memzero(value, m.valueSize)
+	}
 	return false
 }
 
@@ -569,13 +591,13 @@ func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) boo
 
 		// Found a key.
 		slotKey := hashmapSlotKey(m, it.bucket, it.bucketIndex)
-		memcpy(key, hashmapSlotKeyData(m, slotKey), m.keySize)
+		hashmapMoveKey(m, key, hashmapSlotKeyData(m, slotKey))
 
 		if it.buckets == m.buckets {
 			// Our view of the buckets is the same as the parent map.
 			// Just copy the value we have
 			slotValue := hashmapSlotValue(m, it.bucket, it.bucketIndex)
-			memcpy(value, hashmapSlotValueData(m, slotValue), m.valueSize)
+			hashmapMoveValue(m, value, hashmapSlotValueData(m, slotValue))
 			it.bucketIndex++
 		} else {
 			it.bucketIndex++

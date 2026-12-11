@@ -15,3 +15,7 @@ func rcStopCleanup(entry *cleanupEntry, fn func()) {}
 func rcMemmove(dst, src unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
 	memmove(dst, src, n)
 }
+
+func rcMemzero(dst unsafe.Pointer, n uintptr, layout unsafe.Pointer) {
+	memzero(dst, n)
+}

@@ -511,6 +511,20 @@ func builders() int {
 	return buildString(10) + buildString(100000)
 }
 
+// mapLookups reuses one result buffer for a hit and then a miss.
+//
+//go:noinline
+func mapLookups() int {
+	m := map[int]*node{0: {value: 5}}
+	total := 0
+	for i := 0; i < 4; i++ {
+		if v := m[i%2]; v != nil {
+			total += v.value
+		}
+	}
+	return total
+}
+
 func live() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -542,6 +556,7 @@ func main() {
 		{"big", bigObjects},
 		{"self", selfReferences},
 		{"builder", builders},
+		{"lookups", mapLookups},
 		{"global", weakToGlobal},
 	} {
 		before := live()
